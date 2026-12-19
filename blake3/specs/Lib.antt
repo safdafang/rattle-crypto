@@ -1,0 +1,15 @@
+-- Formal specification constants for BLAKE3.
+
+from Prim.Native.Nat use ℕ
+
+abbrev pub BLOCK_LEN : ℕ
+BLOCK_LEN = 64
+
+abbrev pub CHUNK_LEN : ℕ
+CHUNK_LEN = 1024
+
+abbrev pub OUT_LEN : ℕ
+OUT_LEN = 32
+
+abbrev pub KEY_LEN : ℕ
+KEY_LEN = 32

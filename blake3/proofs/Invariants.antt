@@ -1,0 +1,113 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.crypto_blake3.crate.given use
+    compress-given, impl-ChunkState-output-given, impl-ChunkState-update_chunk-given,
+    impl-Hasher-add_chunk_cv-given, impl-Hasher-finalize_xof-given, impl-Hasher-update-given,
+    impl-Output-root_output_bytes-given, words_from_le_bytes_32-given,
+    words_from_le_bytes_64-given, words_to_le_bytes_64-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub compress {𝓁} : compress-given {𝓁, _}
+compress = record {
+  finish = λ now. (now.i ≤ 8) × (length now.state ≡ 16);
+  finish-measure = λ now. 8 - now.i;
+}
+
+abbrev pub words_from_le_bytes_64 {𝓁} : words_from_le_bytes_64-given {𝓁, _}
+words_from_le_bytes_64 = record {
+  load = λ now. (now.i ≤ 16) × (length now.words ≡ 16);
+  load-measure = λ now. 16 - now.i;
+}
+
+abbrev pub words_from_le_bytes_32 {𝓁} : words_from_le_bytes_32-given {𝓁, _}
+words_from_le_bytes_32 = record {
+  load32 = λ now. (now.i ≤ 8) × (length now.words ≡ 8);
+  load32-measure = λ now. 8 - now.i;
+}
+
+abbrev pub words_to_le_bytes_64 {𝓁} : words_to_le_bytes_64-given {𝓁, _}
+words_to_le_bytes_64 = record {
+  store = λ now. (now.i ≤ 16) × (length now.out ≡ 64);
+  store-measure = λ now. 16 - now.i;
+}
+
+abbrev pub impl-Output-root_output_bytes {𝓁} : impl-Output-root_output_bytes-given {𝓁, _}
+impl-Output-root_output_bytes = record {
+  xof_blocks = λ now. (now.offset ≤ now.total) × (length now.out.old ≡ length now.args.out.old);
+  xof_blocks-measure = λ now. now.total - now.offset;
+  xof_copy = λ now.
+      (now.j ≤ now.chunk)
+      × (now.offset + now.chunk ≤ now.total)
+      × (now.chunk ≤ 64)
+      × (length now.out.old ≡ length now.args.out.old)
+      × (length now.blk ≡ 64);
+  xof_copy-measure = λ now. now.chunk - now.j;
+}
+
+abbrev pub impl-ChunkState-output {𝓁} : impl-ChunkState-output-given {𝓁, _}
+impl-ChunkState-output = record {
+  pad_copy = λ now. (now.i ≤ now.self.now.buf_len) × (now.self.now.buf_len ≤ 64) × (length now.padded ≡ 64);
+  pad_copy-measure = λ now. now.self.buf_len - now.i;
+}
+
+abbrev pub impl-ChunkState-update_chunk {𝓁} : impl-ChunkState-update_chunk-given {𝓁, _}
+impl-ChunkState-update_chunk = record {
+  absorb = λ now.
+      (now.off ≤ now.args.take)
+      × (now.self.old.buf_len ≤ 64)
+      × (now.self.old.blocks_compressed ≤ 16)
+      × (now.self.old.blocks_compressed * 64 + now.self.old.buf_len
+          ≡ now.args.self.old.blocks_compressed * 64 + now.args.self.old.buf_len + now.off)
+      × (length now.self.old.buf ≡ 64)
+      × (length now.self.old.cv ≡ 8);
+  absorb-measure = λ now. now.args.take - now.off;
+  copy_bytes = λ now.
+      (now.j ≤ now.step)
+      × (now.self.old.buf_len + now.step ≤ 64)
+      × (now.args.start + now.off + now.step ≤ length now.args.data.now)
+      × (length now.self.old.buf ≡ 64)
+      × (length now.self.old.cv ≡ 8);
+  copy_bytes-measure = λ now. now.step - now.j;
+}
+
+abbrev pub impl-Hasher-add_chunk_cv {𝓁} : impl-Hasher-add_chunk_cv-given {𝓁, _}
+impl-Hasher-add_chunk_cv = record {
+  merge = λ now.
+      (now.self.old.cv_stack_len ≤ 64)
+      × (length now.self.old.cv_stack ≡ 64)
+      × (length now.self.old.key_words ≡ 8)
+      × (length now.new_cv ≡ 8)
+      × (now.self.old.chunk_state.buf_len ≡ now.args.self.old.chunk_state.buf_len)
+      × (now.self.old.chunk_state.blocks_compressed ≡ now.args.self.old.chunk_state.blocks_compressed);
+  merge-measure = λ now. now.self.cv_stack_len;
+}
+
+abbrev pub impl-Hasher-update {𝓁} : impl-Hasher-update-given {𝓁, _}
+impl-Hasher-update = record {
+  feed = λ now.
+      (now.pos ≤ now.total)
+      × (now.self.old.chunk_state.buf_len ≤ 64)
+      × (now.self.old.chunk_state.blocks_compressed ≤ 16)
+      × (now.self.old.chunk_state.blocks_compressed * 64 + now.self.old.chunk_state.buf_len ≤ 1024)
+      × (now.self.old.cv_stack_len ≤ 64)
+      × (length now.self.old.cv_stack ≡ 64)
+      × (length now.self.old.key_words ≡ 8)
+      × (length now.self.old.chunk_state.buf ≡ 64)
+      × (length now.self.old.chunk_state.cv ≡ 8);
+  feed-measure = λ now. now.total - now.pos;
+}
+
+abbrev pub impl-Hasher-finalize_xof {𝓁} : impl-Hasher-finalize_xof-given {𝓁, _}
+impl-Hasher-finalize_xof = record {
+  collapse = λ now.
+      (now.rem ≤ now.self.now.cv_stack_len)
+      × (now.self.now.cv_stack_len ≤ 64)
+      × (length now.self.now.cv_stack ≡ 64)
+      × (length now.self.now.key_words ≡ 8)
+      × (length now.output.input_cv ≡ 8)
+      × (length now.output.block_words ≡ 16);
+  collapse-measure = λ now. now.rem;
+}
