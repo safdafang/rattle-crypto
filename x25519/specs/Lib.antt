@@ -1,0 +1,15 @@
+-- Formal specification helpers and limb invariants for Curve25519 (GF(2^255 - 19)).
+
+from Prim.Native.Nat use ℕ, ◌<◌
+
+abbrev pub KEY_SIZE : ℕ
+KEY_SIZE = 32
+
+-- Each radix-2^51 limb stays strictly below 2^52 (4503599627370496).
+abbrev pub FeBounds : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+FeBounds l0 l1 l2 l3 l4 =
+    (l0 < 4503599627370496)
+    × (l1 < 4503599627370496)
+    × (l2 < 4503599627370496)
+    × (l3 < 4503599627370496)
+    × (l4 < 4503599627370496)

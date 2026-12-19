@@ -1,0 +1,46 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.crypto_x25519.crate.needs use
+    fe-ct_select_u64-returns-goal, fe-mul_fe_limb-overflow_mul-result-goal,
+    fe-mul_fe_limb-returns-goal
+from native.Bits use bit_and-two-pow-sub-one, bit_and-zero, bit_or-zero, zero-bit_or
+from native.Nat use mul-le-mul
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+pub fe-mul_fe_limb-overflow_mul-result {𝓁} : fe-mul_fe_limb-overflow_mul-result-goal {𝓁}
+fe-mul_fe_limb-overflow_mul-result known =
+    let (ha, hb) = known.requires in
+    let prod : known.args.a * known.args.b ≤ 4503599627370495 * 85568392920039423 =
+        mul-le-mul {n₂ = 4503599627370495} {m₂ = 85568392920039423} (omega only ha) (omega only hb) in
+    omega only prod
+
+pub fe-mul_fe_limb-returns {𝓁} : fe-mul_fe_limb-returns-goal {𝓁}
+fe-mul_fe_limb-returns known =
+    let (ha, hb) = known.requires in
+    let prod : known.args.a * known.args.b ≤ 4503599627370495 * 85568392920039423 =
+        mul-le-mul {n₂ = 4503599627370495} {m₂ = 85568392920039423} (omega only ha) (omega only hb) in
+    (refl, omega only prod)
+
+pub fe-ct_select_u64-returns {𝓁} : fe-ct_select_u64-returns-goal {𝓁}
+fe-ct_select_u64-returns known =
+    let a = known.args.a in
+    let b = known.args.b in
+    let mask = known.wrapping_sub-mask.result in
+    let a_and : bit_and a (2 ^ 64 - 1) ≡ a =
+        bit_and-two-pow-sub-one 64 a ∙ omega only known.ranges.a in
+    let b_and : bit_and b (2 ^ 64 - 1) ≡ b =
+        bit_and-two-pow-sub-one 64 b ∙ omega only known.ranges.b in
+    ( λ h1.
+        let m1 : mask ≡ 2 ^ 64 - 1 =
+            omega only (h1, known.wrapping_sub-mask.ensures.low_bits, known.wrapping_sub-mask.range) in
+        grind only (m1, a_and, bit_and-zero b, bit_or-zero a)
+    , λ h0.
+        let m0 : mask ≡ 0 =
+            omega only (h0, known.wrapping_sub-mask.ensures.low_bits, known.wrapping_sub-mask.range) in
+        grind only (m0, b_and, bit_and-zero a, zero-bit_or b)
+    )

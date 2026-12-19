@@ -1,0 +1,29 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from Rattle.crypto_x25519.crate.given use fe-fe_sq_n-given, x25519-given
+from Rattle.crypto_x25519.specs use FeBounds
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub fe-fe_sq_n {𝓁} : fe-fe_sq_n-given {𝓁, _}
+fe-fe_sq_n = record {
+  sq_loop = λ now.
+      (now.i ≤ now.args.n)
+      × FeBounds now.a.l0 now.a.l1 now.a.l2 now.a.l3 now.a.l4;
+  sq_loop-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub x25519 {𝓁} : x25519-given {𝓁, _}
+x25519 = record {
+  ladder = λ now.
+      (now.step ≤ 255)
+      × (now.swap ≤ 1)
+      × (length now.k ≡ 32)
+      × FeBounds now.x_2.l0 now.x_2.l1 now.x_2.l2 now.x_2.l3 now.x_2.l4
+      × FeBounds now.z_2.l0 now.z_2.l1 now.z_2.l2 now.z_2.l3 now.z_2.l4
+      × FeBounds now.x_3.l0 now.x_3.l1 now.x_3.l2 now.x_3.l3 now.x_3.l4
+      × FeBounds now.z_3.l0 now.z_3.l1 now.z_3.l2 now.z_3.l3 now.z_3.l4;
+  ladder-measure = λ now. 255 - now.step;
+}
