@@ -24,9 +24,9 @@ fn test_end_to_end_authenticated_channel() {
     let alice_pk = x25519::public_key(&alice_sk);
     let bob_pk = x25519::public_key(&bob_sk);
 
-    let shared_alice = x25519::x25519(&alice_sk, &bob_pk);
-    let shared_bob = x25519::x25519(&bob_sk, &alice_pk);
-    assert!(ct::ct_eq_32(&shared_alice, &shared_bob));
+    let (ok_alice, shared_alice) = x25519::diffie_hellman(&alice_sk, &bob_pk);
+    let (ok_bob, shared_bob) = x25519::diffie_hellman(&bob_sk, &alice_pk);
+    assert!(ok_alice && ok_bob && ct::ct_eq_32(&shared_alice, &shared_bob));
 
     // Ed25519 identity signature over the handshake transcript
     let id_seed = sha256::digest(b"alice-ed25519-identity");
@@ -39,7 +39,7 @@ fn test_end_to_end_authenticated_channel() {
         i += 1;
     }
     let transcript_sig = ed25519::sign(&id_seed, &transcript);
-    assert!(ed25519::verify(&id_pk, &transcript, &transcript_sig));
+    assert!(ed25519::verify_strict(&id_pk, &transcript, &transcript_sig));
 
     // Derive AEAD key and nonce from the shared secret via HKDF-SHA256
     let transcript_hash = blake3::hash(&transcript);
