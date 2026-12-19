@@ -1,0 +1,9 @@
+-- Formal specification constants for FIPS 180-4 SHA-512.
+
+from Prim.Native.Nat use ℕ
+
+abbrev pub BLOCK_SIZE : ℕ
+BLOCK_SIZE = 128
+
+abbrev pub DIGEST_SIZE : ℕ
+DIGEST_SIZE = 64
