@@ -1,0 +1,65 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.crypto_poly1305.crate.given use
+    impl-Poly1305-finalize-given, impl-Poly1305-pad16-given, impl-Poly1305-update-given
+from Rattle.crypto_poly1305.specs use KeyBounds, LimbBounds
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub impl-Poly1305-update {𝓁} : impl-Poly1305-update-given {𝓁, _}
+impl-Poly1305-update = record {
+  copy_small = λ now.
+      (now.i ≤ now.len)
+      × (now.self.old.buf_len + now.len < 16)
+      × (length now.self.old.buf ≡ 16)
+      × KeyBounds now.self.old.r0 now.self.old.r1 now.self.old.r2 now.self.old.r3 now.self.old.r4
+      × LimbBounds now.self.old.h0 now.self.old.h1 now.self.old.h2 now.self.old.h3 now.self.old.h4;
+  copy_small-measure = λ now. now.len - now.i;
+  fill_buf = λ now.
+      (now.j ≤ now.need)
+      × (now.self.old.buf_len + now.need ≡ 16)
+      × (now.need ≤ now.len)
+      × (length now.self.old.buf ≡ 16)
+      × KeyBounds now.self.old.r0 now.self.old.r1 now.self.old.r2 now.self.old.r3 now.self.old.r4
+      × LimbBounds now.self.old.h0 now.self.old.h1 now.self.old.h2 now.self.old.h3 now.self.old.h4;
+  fill_buf-measure = λ now. now.need - now.j;
+  blocks = λ now.
+      (now.pos ≤ now.len)
+      × (now.self.old.buf_len ≡ 0)
+      × (length now.self.old.buf ≡ 16)
+      × KeyBounds now.self.old.r0 now.self.old.r1 now.self.old.r2 now.self.old.r3 now.self.old.r4
+      × LimbBounds now.self.old.h0 now.self.old.h1 now.self.old.h2 now.self.old.h3 now.self.old.h4;
+  blocks-measure = λ now. now.len - now.pos;
+  tail = λ now.
+      (now.m ≤ now.rem)
+      × (now.rem < 16)
+      × (now.pos + now.rem ≡ now.len)
+      × (length now.self.old.buf ≡ 16)
+      × KeyBounds now.self.old.r0 now.self.old.r1 now.self.old.r2 now.self.old.r3 now.self.old.r4
+      × LimbBounds now.self.old.h0 now.self.old.h1 now.self.old.h2 now.self.old.h3 now.self.old.h4;
+  tail-measure = λ now. now.rem - now.m;
+}
+
+abbrev pub impl-Poly1305-pad16 {𝓁} : impl-Poly1305-pad16-given {𝓁, _}
+impl-Poly1305-pad16 = record {
+  pad_zero = λ now.
+      (now.idx ≤ 16)
+      × (length now.self.old.buf ≡ 16)
+      × KeyBounds now.self.old.r0 now.self.old.r1 now.self.old.r2 now.self.old.r3 now.self.old.r4
+      × LimbBounds now.self.old.h0 now.self.old.h1 now.self.old.h2 now.self.old.h3 now.self.old.h4;
+  pad_zero-measure = λ now. 16 - now.idx;
+}
+
+abbrev pub impl-Poly1305-finalize {𝓁} : impl-Poly1305-finalize-given {𝓁, _}
+impl-Poly1305-finalize = record {
+  copy_rem = λ now.
+      (now.i ≤ now.self.buf_len)
+      × (now.self.buf_len < 16)
+      × (length now.self.buf ≡ 16)
+      × (length now.block ≡ 16)
+      × KeyBounds now.self.r0 now.self.r1 now.self.r2 now.self.r3 now.self.r4
+      × LimbBounds now.self.h0 now.self.h1 now.self.h2 now.self.h3 now.self.h4;
+  copy_rem-measure = λ now. now.self.buf_len - now.i;
+}

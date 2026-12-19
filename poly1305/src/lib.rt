@@ -1,0 +1,394 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! RFC 8439 Poly1305 one-time authenticator using constant-time radix-2^26 arithmetic.
+
+use crypto_ct::{ct_eq_16, zeroize_16};
+
+pub const KEY_SIZE: usize = 32;
+pub const TAG_SIZE: usize = 16;
+pub const BLOCK_SIZE: usize = 16;
+
+const MASK26: u32 = 0x03ff_ffff;
+const MASK26_U64: u64 = 0x03ff_ffff;
+
+#[inline]
+fn mul_limb(a: u64, b: u64) -> u64
+    requires { (a < 268435456) × (b < 335544320) }
+    ensures { (result ≡ a * b) × (result < 90071992547409920) }
+{
+    a * b
+}
+
+#[inline]
+fn read_le_u32(bytes: &[u8], offset: usize) -> u32
+    requires { offset + 4 ≤ length bytes.now }
+{
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+/// Streaming RFC 8439 Poly1305 authenticator.
+#[derive(Drop)]
+pub struct Poly1305 {
+    pub r0: u32,
+    pub r1: u32,
+    pub r2: u32,
+    pub r3: u32,
+    pub r4: u32,
+    s0: u32,
+    s1: u32,
+    s2: u32,
+    s3: u32,
+    pub h0: u32,
+    pub h1: u32,
+    pub h2: u32,
+    pub h3: u32,
+    pub h4: u32,
+    buf: [u8; 16],
+    pub buf_len: usize,
+}
+
+impl Poly1305 {
+    /// Initializes a Poly1305 authenticator from a 32-byte one-time key.
+    pub fn new(key: &[u8; 32]) -> Poly1305
+        ensures bounds {
+            specs.KeyBounds result.r0 result.r1 result.r2 result.r3 result.r4
+            × specs.LimbBounds result.h0 result.h1 result.h2 result.h3 result.h4
+            × (result.buf_len ≡ 0)
+        }
+    {
+        let ks = key.as_slice();
+        let t0 = read_le_u32(ks, 0) & 0x0fff_ffff;
+        let t1 = read_le_u32(ks, 4) & 0x0fff_fffc;
+        let t2 = read_le_u32(ks, 8) & 0x0fff_fffc;
+        let t3 = read_le_u32(ks, 12) & 0x0fff_fffc;
+
+        let r0 = t0 & MASK26;
+        let r1 = ((t0 >> 26) | (t1.wrapping_shl(6))) & MASK26;
+        let r2 = ((t1 >> 20) | (t2.wrapping_shl(12))) & MASK26;
+        let r3 = ((t2 >> 14) | (t3.wrapping_shl(18))) & MASK26;
+        let r4 = t3 >> 8;
+
+        let s0 = read_le_u32(ks, 16);
+        let s1 = read_le_u32(ks, 20);
+        let s2 = read_le_u32(ks, 24);
+        let s3 = read_le_u32(ks, 28);
+
+        Poly1305 {
+            r0, r1, r2, r3, r4,
+            s0, s1, s2, s3,
+            h0: 0, h1: 0, h2: 0, h3: 0, h4: 0,
+            buf: [0u8; 16],
+            buf_len: 0,
+        }
+    }
+
+    fn compress_slice(&mut self, src: &[u8], offset: usize, full_block: bool)
+        requires {
+            (offset + 16 ≤ length src.now)
+            × specs.KeyBounds self.old.r0 self.old.r1 self.old.r2 self.old.r3 self.old.r4
+            × specs.LimbBounds self.old.h0 self.old.h1 self.old.h2 self.old.h3 self.old.h4
+        }
+        ensures {
+            specs.KeyBounds self.new.r0 self.new.r1 self.new.r2 self.new.r3 self.new.r4
+            × specs.LimbBounds self.new.h0 self.new.h1 self.new.h2 self.new.h3 self.new.h4
+            × (self.new.buf_len ≡ self.old.buf_len)
+        }
+    {
+        let b0 = read_le_u32(src, offset);
+        let b1 = read_le_u32(src, offset + 4);
+        let b2 = read_le_u32(src, offset + 8);
+        let b3 = read_le_u32(src, offset + 12);
+
+        let hibit: u32 = if full_block { 1u32 << 24 } else { 0u32 };
+
+        let h0 = (self.h0 + (b0 & MASK26)) as u64;
+        let h1 = (self.h1 + (((b0 >> 26) | (b1.wrapping_shl(6))) & MASK26)) as u64;
+        let h2 = (self.h2 + (((b1 >> 20) | (b2.wrapping_shl(12))) & MASK26)) as u64;
+        let h3 = (self.h3 + (((b2 >> 14) | (b3.wrapping_shl(18))) & MASK26)) as u64;
+        let h4 = (self.h4 + (((b3 >> 8) | hibit) & 0x01ff_ffff)) as u64;
+
+        let r0 = self.r0 as u64;
+        let r1 = self.r1 as u64;
+        let r2 = self.r2 as u64;
+        let r3 = self.r3 as u64;
+        let r4 = self.r4 as u64;
+
+        let s1 = r1 * 5;
+        let s2 = r2 * 5;
+        let s3 = r3 * 5;
+        let s4 = r4 * 5;
+
+        let d0 = mul_limb(h0, r0) + mul_limb(h1, s4) + mul_limb(h2, s3) + mul_limb(h3, s2) + mul_limb(h4, s1);
+        let mut d1 = mul_limb(h0, r1) + mul_limb(h1, r0) + mul_limb(h2, s4) + mul_limb(h3, s3) + mul_limb(h4, s2);
+        let mut d2 = mul_limb(h0, r2) + mul_limb(h1, r1) + mul_limb(h2, r0) + mul_limb(h3, s4) + mul_limb(h4, s3);
+        let mut d3 = mul_limb(h0, r3) + mul_limb(h1, r2) + mul_limb(h2, r1) + mul_limb(h3, r0) + mul_limb(h4, s4);
+        let mut d4 = mul_limb(h0, r4) + mul_limb(h1, r3) + mul_limb(h2, r2) + mul_limb(h3, r1) + mul_limb(h4, r0);
+
+        let mut c = d0 >> 26;
+        let mut out0 = (d0 & MASK26_U64) as u32;
+        d1 += c;
+        c = d1 >> 26;
+        let mut out1 = (d1 & MASK26_U64) as u32;
+        d2 += c;
+        c = d2 >> 26;
+        let out2 = (d2 & MASK26_U64) as u32;
+        d3 += c;
+        c = d3 >> 26;
+        let out3 = (d3 & MASK26_U64) as u32;
+        d4 += c;
+        c = d4 >> 26;
+        let out4 = (d4 & MASK26_U64) as u32;
+
+        let wrap0 = (out0 as u64) + c * 5;
+        out0 = (wrap0 & MASK26_U64) as u32;
+        out1 = out1 + ((wrap0 >> 26) as u32);
+
+        self.h0 = out0;
+        self.h1 = out1;
+        self.h2 = out2;
+        self.h3 = out3;
+        self.h4 = out4;
+    }
+
+    /// Absorbs `data` into the Poly1305 authenticator.
+    pub fn update(&mut self, data: &[u8])
+        requires {
+            (self.old.buf_len < 16)
+            × specs.KeyBounds self.old.r0 self.old.r1 self.old.r2 self.old.r3 self.old.r4
+            × specs.LimbBounds self.old.h0 self.old.h1 self.old.h2 self.old.h3 self.old.h4
+        }
+        ensures {
+            (self.new.buf_len < 16)
+            × specs.KeyBounds self.new.r0 self.new.r1 self.new.r2 self.new.r3 self.new.r4
+            × specs.LimbBounds self.new.h0 self.new.h1 self.new.h2 self.new.h3 self.new.h4
+        }
+    {
+        let len = data.len();
+        let mut pos: usize = 0;
+
+        if self.buf_len > 0 {
+            let need = 16 - self.buf_len;
+            if len < need {
+                let mut i: usize = 0;
+                'copy_small: while i < len {
+                    self.buf[self.buf_len + i] = data[i];
+                    i += 1;
+                }
+                self.buf_len += len;
+                return;
+            }
+
+            let mut j: usize = 0;
+            'fill_buf: while j < need {
+                self.buf[self.buf_len + j] = data[j];
+                j += 1;
+            }
+            let block_copy = self.buf;
+            self.compress_slice(block_copy.as_slice(), 0, true);
+            self.buf_len = 0;
+            pos = need;
+        }
+
+        'blocks: while len - pos >= 16 {
+            self.compress_slice(data, pos, true);
+            pos += 16;
+        }
+
+        let rem = len - pos;
+        let mut m: usize = 0;
+        'tail: while m < rem {
+            self.buf[m] = data[pos + m];
+            m += 1;
+        }
+        self.buf_len = rem;
+    }
+
+    /// Pads with zeroes to a 16-byte boundary (RFC 8439 section 2.8 AEAD helper).
+    pub fn pad16(&mut self)
+        requires {
+            (self.old.buf_len < 16)
+            × specs.KeyBounds self.old.r0 self.old.r1 self.old.r2 self.old.r3 self.old.r4
+            × specs.LimbBounds self.old.h0 self.old.h1 self.old.h2 self.old.h3 self.old.h4
+        }
+        ensures {
+            (self.new.buf_len ≡ 0)
+            × specs.KeyBounds self.new.r0 self.new.r1 self.new.r2 self.new.r3 self.new.r4
+            × specs.LimbBounds self.new.h0 self.new.h1 self.new.h2 self.new.h3 self.new.h4
+        }
+    {
+        if self.buf_len > 0 {
+            let mut idx = self.buf_len;
+            'pad_zero: while idx < 16 {
+                self.buf[idx] = 0;
+                idx += 1;
+            }
+            let block_copy = self.buf;
+            self.compress_slice(block_copy.as_slice(), 0, true);
+            self.buf_len = 0;
+        }
+    }
+
+    /// Finalizes the 16-byte tag in constant time and zeroizes internal state.
+    pub fn finalize(mut self) -> [u8; 16]
+        requires {
+            (self.buf_len < 16)
+            × specs.KeyBounds self.r0 self.r1 self.r2 self.r3 self.r4
+            × specs.LimbBounds self.h0 self.h1 self.h2 self.h3 self.h4
+        }
+    {
+        if self.buf_len > 0 {
+            let mut block = [0u8; 16];
+            let mut i: usize = 0;
+            'copy_rem: while i < self.buf_len {
+                block[i] = self.buf[i];
+                i += 1;
+            }
+            block[self.buf_len] = 1;
+            self.compress_slice(block.as_slice(), 0, false);
+            zeroize_16(&mut block);
+        }
+
+        let mut h0 = self.h0;
+        let mut h1 = self.h1;
+        let mut h2 = self.h2;
+        let mut h3 = self.h3;
+        let mut h4 = self.h4;
+
+        let mut c = h1 >> 26;
+        h1 &= MASK26;
+        h2 += c;
+        c = h2 >> 26;
+        h2 &= MASK26;
+        h3 += c;
+        c = h3 >> 26;
+        h3 &= MASK26;
+        h4 += c;
+        c = h4 >> 26;
+        h4 &= MASK26;
+        h0 += c * 5;
+        c = h0 >> 26;
+        h0 &= MASK26;
+        h1 += c;
+
+        // Compute g = h + 5 - 2^130 and select in constant time.
+        let mut g0 = h0 + 5;
+        c = g0 >> 26;
+        g0 &= MASK26;
+        let mut g1 = h1 + c;
+        c = g1 >> 26;
+        g1 &= MASK26;
+        let mut g2 = h2 + c;
+        c = g2 >> 26;
+        g2 &= MASK26;
+        let mut g3 = h3 + c;
+        c = g3 >> 26;
+        g3 &= MASK26;
+        let g4 = h4.wrapping_add(c).wrapping_sub(1u32 << 26);
+
+        let mask = (g4 >> 31).wrapping_sub(1);
+        let nmask = !mask;
+        h0 = (h0 & nmask) | (g0 & mask);
+        h1 = (h1 & nmask) | (g1 & mask);
+        h2 = (h2 & nmask) | (g2 & mask);
+        h3 = (h3 & nmask) | (g3 & mask);
+        h4 = (h4 & nmask) | (g4 & mask);
+
+        let w0 = ((h0 as u64) | ((h1 as u64) << 26)) & 0xffff_ffff;
+        let w1 = (((h1 as u64) >> 6) | ((h2 as u64) << 20)) & 0xffff_ffff;
+        let w2 = (((h2 as u64) >> 12) | ((h3 as u64) << 14)) & 0xffff_ffff;
+        let w3 = (((h3 as u64) >> 18) | ((h4 as u64) << 8)) & 0xffff_ffff;
+
+        let f0 = w0 + (self.s0 as u64);
+        let f1 = w1 + (self.s1 as u64) + (f0 >> 32);
+        let f2 = w2 + (self.s2 as u64) + (f1 >> 32);
+        let f3 = w3 + (self.s3 as u64) + (f2 >> 32);
+
+        zeroize_16(&mut self.buf);
+
+        let o0 = ((f0 & 0xffff_ffff) as u32).to_le_bytes();
+        let o1 = ((f1 & 0xffff_ffff) as u32).to_le_bytes();
+        let o2 = ((f2 & 0xffff_ffff) as u32).to_le_bytes();
+        let o3 = ((f3 & 0xffff_ffff) as u32).to_le_bytes();
+        [
+            o0[0], o0[1], o0[2], o0[3],
+            o1[0], o1[1], o1[2], o1[3],
+            o2[0], o2[1], o2[2], o2[3],
+            o3[0], o3[1], o3[2], o3[3],
+        ]
+    }
+}
+
+/// Computes the 16-byte Poly1305 tag for `msg` under one-time `key`.
+pub fn mac(key: &[u8; 32], msg: &[u8]) -> [u8; 16] {
+    let mut ctx = Poly1305::new(key);
+    ctx.update(msg);
+    ctx.finalize()
+}
+
+/// Verifies `expected` against `mac(key, msg)` in constant time.
+pub fn verify(key: &[u8; 32], msg: &[u8], expected: &[u8; 16]) -> bool {
+    let actual = mac(key, msg);
+    ct_eq_16(&actual, expected)
+}
+
+#[test]
+#[partial]
+fn test_rfc8439_poly1305_vector() {
+    // RFC 8439 section 2.5.2
+    let key: [u8; 32] = [
+        0x85, 0xd6, 0xbe, 0x78, 0x57, 0x55, 0x6d, 0x33,
+        0x7f, 0x44, 0x52, 0xfe, 0x42, 0xd5, 0x06, 0xa8,
+        0x01, 0x03, 0x80, 0x8a, 0xfb, 0x0d, 0xb2, 0xfd,
+        0x4a, 0xbf, 0xf6, 0xaf, 0x41, 0x49, 0xf5, 0x1b,
+    ];
+    let msg = b"Cryptographic Forum Research Group";
+    let expected: [u8; 16] = [
+        0xa8, 0x06, 0x1d, 0xc1, 0x30, 0x51, 0x36, 0xc6,
+        0xc2, 0x2b, 0x8b, 0xaf, 0x0c, 0x01, 0x27, 0xa9,
+    ];
+    assert!(verify(&key, msg, &expected));
+
+    // Streaming split matches one-shot
+    let mut streamed = Poly1305::new(&key);
+    streamed.update(&msg[0..5]);
+    streamed.update(&msg[5..19]);
+    streamed.update(&msg[19..34]);
+    assert!(streamed.finalize() == expected);
+
+    // Tampered tag rejected
+    let mut bad = expected;
+    bad[15] ^= 0x01;
+    assert!(!verify(&key, msg, &bad));
+
+    // Boundary lengths: 0, 15, 16, 17, 32 bytes
+    assert!(mac(&key, &[]) == [
+        0x01, 0x03, 0x80, 0x8a, 0xfb, 0x0d, 0xb2, 0xfd,
+        0x4a, 0xbf, 0xf6, 0xaf, 0x41, 0x49, 0xf5, 0x1b,
+    ]);
+    let seq32: [u8; 32] = [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    ];
+    assert!(mac(&key, &seq32[0..15]) == [
+        0xd1, 0xf2, 0x85, 0x98, 0xbc, 0x85, 0x0c, 0xaa,
+        0xe6, 0xc4, 0x57, 0x9b, 0x04, 0xbb, 0x4f, 0xa0,
+    ]);
+    assert!(mac(&key, &seq32[0..16]) == [
+        0xa1, 0x8a, 0x0d, 0xe2, 0xba, 0x29, 0x91, 0x28,
+        0x30, 0x3a, 0x39, 0x8e, 0x28, 0xbd, 0xe4, 0xf0,
+    ]);
+    assert!(mac(&key, &seq32[0..17]) == [
+        0x37, 0x47, 0x7d, 0x65, 0x16, 0x0c, 0x3c, 0xa0,
+        0x46, 0x6a, 0xac, 0x57, 0x80, 0x78, 0x5e, 0xf5,
+    ]);
+    assert!(mac(&key, &seq32) == [
+        0xa0, 0xa5, 0x0f, 0x18, 0xe2, 0x7e, 0x3b, 0x64,
+        0xb5, 0x5c, 0x78, 0xb7, 0x10, 0xbc, 0x53, 0x6b,
+    ]);
+}

@@ -1,0 +1,25 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.crypto_poly1305.crate.needs use
+    mul_limb-overflow_mul-result-goal, mul_limb-returns-goal
+from native.Nat use mul-le-mul
+from std.Path use refl
+
+pub ruleset default_tactic = (auto)
+
+pub mul_limb-overflow_mul-result {𝓁} : mul_limb-overflow_mul-result-goal {𝓁}
+mul_limb-overflow_mul-result known =
+    let (ha, hb) = known.requires in
+    let prod : known.args.a * known.args.b ≤ 268435455 * 335544319 =
+        mul-le-mul {n₂ = 268435455} {m₂ = 335544319} (omega only ha) (omega only hb) in
+    omega only prod
+
+pub mul_limb-returns {𝓁} : mul_limb-returns-goal {𝓁}
+mul_limb-returns known =
+    let (ha, hb) = known.requires in
+    let prod : known.args.a * known.args.b ≤ 268435455 * 335544319 =
+        mul-le-mul {n₂ = 268435455} {m₂ = 335544319} (omega only ha) (omega only hb) in
+    (refl, omega only prod)

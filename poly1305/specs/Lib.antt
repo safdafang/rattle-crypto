@@ -1,0 +1,34 @@
+-- Formal specification constants and limb invariants for RFC 8439 Poly1305.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+
+abbrev pub KEY_SIZE : ℕ
+KEY_SIZE = 32
+
+abbrev pub TAG_SIZE : ℕ
+TAG_SIZE = 16
+
+abbrev pub BLOCK_SIZE : ℕ
+BLOCK_SIZE = 16
+
+abbrev pub P1305 : ℕ
+P1305 = 2 ^ 130 - 5
+
+abbrev pub poly1305_step : ℕ → ℕ → ℕ → ℕ
+poly1305_step acc block r = ((acc + block) * r) % P1305
+
+abbrev pub LimbBounds : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+LimbBounds h0 h1 h2 h3 h4 =
+    (h0 < 67108864)
+    × (h1 < 134217728)
+    × (h2 < 67108864)
+    × (h3 < 67108864)
+    × (h4 < 67108864)
+
+abbrev pub KeyBounds : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+KeyBounds r0 r1 r2 r3 r4 =
+    (r0 < 67108864)
+    × (r1 < 67108864)
+    × (r2 < 67108864)
+    × (r3 < 67108864)
+    × (r4 < 1048576)
