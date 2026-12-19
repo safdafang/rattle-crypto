@@ -1,0 +1,64 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.crypto_sha256.crate.given use
+    compress_slice-given, impl-Sha256-finalize-given, impl-Sha256-update-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub compress_slice {𝓁} : compress_slice-given {𝓁, _}
+compress_slice = record {
+  load = λ now. (now.i ≤ 16) × (length now.w ≡ 64);
+  load-measure = λ now. 16 - now.i;
+  expand = λ now. (16 ≤ now.t) × (now.t ≤ 64) × (length now.w ≡ 64);
+  expand-measure = λ now. 64 - now.t;
+  rounds = λ now. (now.r ≤ 64) × (length now.w ≡ 64);
+  rounds-measure = λ now. 64 - now.r;
+}
+
+abbrev pub impl-Sha256-update {𝓁} : impl-Sha256-update-given {𝓁, _}
+impl-Sha256-update = record {
+  copy_small = λ now.
+      (now.i ≤ now.len)
+      × (now.self.old.buf_len + now.len < 64)
+      × (length now.self.old.buf ≡ 64)
+      × (length now.self.old.state ≡ 8);
+  copy_small-measure = λ now. now.len - now.i;
+  fill_buf = λ now.
+      (now.j ≤ now.need)
+      × (now.self.old.buf_len + now.need ≡ 64)
+      × (now.need ≤ now.len)
+      × (length now.self.old.buf ≡ 64)
+      × (length now.self.old.state ≡ 8);
+  fill_buf-measure = λ now. now.need - now.j;
+  blocks = λ now.
+      (now.pos ≤ now.len)
+      × (now.self.old.buf_len ≡ 0)
+      × (length now.self.old.buf ≡ 64)
+      × (length now.self.old.state ≡ 8);
+  blocks-measure = λ now. now.len - now.pos;
+  tail = λ now.
+      (now.m ≤ now.rem)
+      × (now.rem < 64)
+      × (now.pos + now.rem ≡ now.len)
+      × (length now.self.old.buf ≡ 64)
+      × (length now.self.old.state ≡ 8);
+  tail-measure = λ now. now.rem - now.m;
+}
+
+abbrev pub impl-Sha256-finalize {𝓁} : impl-Sha256-finalize-given {𝓁, _}
+impl-Sha256-finalize = record {
+  pad_hi = λ now. (now.idx ≤ 64) × (length now.self.buf ≡ 64) × (length now.self.state ≡ 8);
+  pad_hi-measure = λ now. 64 - now.idx;
+  pad_lo = λ now. (now.idx ≤ 56) × (length now.self.buf ≡ 64) × (length now.self.state ≡ 8);
+  pad_lo-measure = λ now. 56 - now.idx;
+  put_len = λ now.
+      (now.b ≤ 8)
+      × (length now.self.buf ≡ 64)
+      × (length now.len_bytes ≡ 8)
+      × (length now.self.state ≡ 8);
+  put_len-measure = λ now. 8 - now.b;
+  emit = λ now. (now.w ≤ 8) × (length now.out ≡ 32) × (length now.self.state ≡ 8);
+  emit-measure = λ now. 8 - now.w;
+}

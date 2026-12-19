@@ -1,0 +1,335 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! FIPS 180-4 SHA-256 cryptographic hash function.
+
+mod constants;
+
+use constants::{IV, K};
+use crypto_ct::zeroize_64;
+
+pub const BLOCK_SIZE: usize = 64;
+pub const DIGEST_SIZE: usize = 32;
+
+#[inline]
+fn big_sigma_0(x: u32) -> u32 {
+    x.rotate_right(2) ^ x.rotate_right(13) ^ x.rotate_right(22)
+}
+
+#[inline]
+fn big_sigma_1(x: u32) -> u32 {
+    x.rotate_right(6) ^ x.rotate_right(11) ^ x.rotate_right(25)
+}
+
+#[inline]
+fn small_sigma_0(x: u32) -> u32 {
+    x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3)
+}
+
+#[inline]
+fn small_sigma_1(x: u32) -> u32 {
+    x.rotate_right(17) ^ x.rotate_right(19) ^ (x >> 10)
+}
+
+#[inline]
+fn ch(x: u32, y: u32, z: u32) -> u32 {
+    (x & y) ^ ((!x) & z)
+}
+
+#[inline]
+fn maj(x: u32, y: u32, z: u32) -> u32 {
+    (x & y) ^ (x & z) ^ (y & z)
+}
+
+/// Compresses a single 64-byte block starting at `src[offset..offset + 64]`.
+pub fn compress_slice(state: &mut [u32; 8], src: &[u8], offset: usize)
+    requires { offset + 64 ≤ length src.now }
+{
+    let mut w = [0u32; 64];
+
+    let mut i: usize = 0;
+    'load: while i < 16 {
+        let base = offset + i * 4;
+        w[i] = u32::from_be_bytes([
+            src[base],
+            src[base + 1],
+            src[base + 2],
+            src[base + 3],
+        ]);
+        i += 1;
+    }
+
+    let mut t: usize = 16;
+    'expand: while t < 64 {
+        w[t] = small_sigma_1(w[t - 2])
+            .wrapping_add(w[t - 7])
+            .wrapping_add(small_sigma_0(w[t - 15]))
+            .wrapping_add(w[t - 16]);
+        t += 1;
+    }
+
+    let mut a = state[0];
+    let mut b = state[1];
+    let mut c = state[2];
+    let mut d = state[3];
+    let mut e = state[4];
+    let mut f = state[5];
+    let mut g = state[6];
+    let mut h = state[7];
+
+    let mut r: usize = 0;
+    'rounds: while r < 64 {
+        let t1 = h
+            .wrapping_add(big_sigma_1(e))
+            .wrapping_add(ch(e, f, g))
+            .wrapping_add(K[r])
+            .wrapping_add(w[r]);
+        let t2 = big_sigma_0(a).wrapping_add(maj(a, b, c));
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t1);
+        d = c;
+        c = b;
+        b = a;
+        a = t1.wrapping_add(t2);
+        r += 1;
+    }
+
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
+}
+
+/// Compresses an aligned 64-byte block.
+#[inline]
+pub fn compress_block(state: &mut [u32; 8], block: &[u8; 64]) {
+    compress_slice(state, block.as_slice(), 0);
+}
+
+/// Streaming FIPS 180-4 SHA-256 hasher.
+#[derive(Drop)]
+pub struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    pub buf_len: usize,
+    total_bytes: u64,
+}
+
+impl Sha256 {
+    /// Creates a new SHA-256 hasher initialized to the FIPS 180-4 IV.
+    pub fn new() -> Sha256
+        ensures { result.buf_len ≡ 0 }
+    {
+        Sha256 {
+            state: IV,
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_bytes: 0,
+        }
+    }
+
+    /// Absorbs `data` into the running hash state.
+    pub fn update(&mut self, data: &[u8])
+        requires { self.old.buf_len < 64 }
+        ensures { self.new.buf_len < 64 }
+    {
+        let len = data.len();
+        self.total_bytes = self.total_bytes.wrapping_add(len as u64);
+
+        let mut pos: usize = 0;
+
+        if self.buf_len > 0 {
+            let need = 64 - self.buf_len;
+            if len < need {
+                let mut i: usize = 0;
+                'copy_small: while i < len {
+                    self.buf[self.buf_len + i] = data[i];
+                    i += 1;
+                }
+                self.buf_len += len;
+                return;
+            }
+
+            let mut j: usize = 0;
+            'fill_buf: while j < need {
+                self.buf[self.buf_len + j] = data[j];
+                j += 1;
+            }
+            compress_slice(&mut self.state, self.buf.as_slice(), 0);
+            self.buf_len = 0;
+            pos = need;
+        }
+
+        'blocks: while len - pos >= 64 {
+            compress_slice(&mut self.state, data, pos);
+            pos += 64;
+        }
+
+        let rem = len - pos;
+        let mut m: usize = 0;
+        'tail: while m < rem {
+            self.buf[m] = data[pos + m];
+            m += 1;
+        }
+        self.buf_len = rem;
+    }
+
+    /// Finalizes the digest, zeroizes internal buffer state, and returns the 32-byte hash.
+    pub fn finalize(mut self) -> [u8; 32]
+        requires { self.buf_len < 64 }
+    {
+        let bit_len = self.total_bytes.wrapping_mul(8);
+        let mut idx = self.buf_len;
+
+        self.buf[idx] = 0x80;
+        idx += 1;
+
+        if idx > 56 {
+            'pad_hi: while idx < 64 {
+                self.buf[idx] = 0;
+                idx += 1;
+            }
+            compress_slice(&mut self.state, self.buf.as_slice(), 0);
+            idx = 0;
+        }
+
+        'pad_lo: while idx < 56 {
+            self.buf[idx] = 0;
+            idx += 1;
+        }
+
+        let len_bytes = bit_len.to_be_bytes();
+        let mut b: usize = 0;
+        'put_len: while b < 8 {
+            self.buf[56 + b] = len_bytes[b];
+            b += 1;
+        }
+        compress_slice(&mut self.state, self.buf.as_slice(), 0);
+
+        zeroize_64(&mut self.buf);
+
+        let mut out = [0u8; 32];
+        let mut w: usize = 0;
+        'emit: while w < 8 {
+            let bytes = self.state[w].to_be_bytes();
+            out[w * 4] = bytes[0];
+            out[w * 4 + 1] = bytes[1];
+            out[w * 4 + 2] = bytes[2];
+            out[w * 4 + 3] = bytes[3];
+            w += 1;
+        }
+        out
+    }
+}
+
+/// Computes the SHA-256 digest of `data` in one shot.
+pub fn digest(data: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hasher.finalize()
+}
+
+#[test]
+#[partial]
+fn test_fips_180_4_vectors() {
+    let empty = digest(&[]);
+    assert!(empty == [
+        0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14,
+        0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24,
+        0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c,
+        0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55,
+    ]);
+
+    let abc = digest(b"abc");
+    assert!(abc == [
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
+        0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+        0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c,
+        0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+    ]);
+
+    let msg448 = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    let h448 = digest(msg448);
+    assert!(h448 == [
+        0x24, 0x8d, 0x6a, 0x61, 0xd2, 0x06, 0x38, 0xb8,
+        0xe5, 0xc0, 0x26, 0x93, 0x0c, 0x3e, 0x60, 0x39,
+        0xa3, 0x3c, 0xe4, 0x59, 0x64, 0xff, 0x21, 0x67,
+        0xf6, 0xec, 0xed, 0xd4, 0x19, 0xdb, 0x06, 0xc1,
+    ]);
+
+    let mut streamed = Sha256::new();
+    streamed.update(&msg448[0..1]);
+    streamed.update(&msg448[1..17]);
+    streamed.update(&msg448[17..55]);
+    streamed.update(&msg448[55..56]);
+    assert!(streamed.finalize() == h448);
+
+    let msg896 = b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
+    let h896 = digest(msg896);
+    assert!(h896 == [
+        0xcf, 0x5b, 0x16, 0xa7, 0x78, 0xaf, 0x83, 0x80,
+        0x03, 0x6c, 0xe5, 0x9e, 0x7b, 0x04, 0x92, 0x37,
+        0x0b, 0x24, 0x9b, 0x11, 0xe8, 0xf0, 0x7a, 0x51,
+        0xaf, 0xac, 0x45, 0x03, 0x7a, 0xfe, 0xe9, 0xd1,
+    ]);
+
+    let chunk = [b'a'; 1000];
+    let mut million = Sha256::new();
+    let mut k: usize = 0;
+    while k < 1000 {
+        assert!(million.buf_len < 64);
+        million.update(&chunk);
+        k += 1;
+    }
+    assert!(million.buf_len < 64);
+    assert!(million.finalize() == [
+        0xcd, 0xc7, 0x6e, 0x5c, 0x99, 0x14, 0xfb, 0x92,
+        0x81, 0xa1, 0xc7, 0xe2, 0x84, 0xd7, 0x3e, 0x67,
+        0xf1, 0x80, 0x9a, 0x48, 0xa4, 0x97, 0x20, 0x0e,
+        0x04, 0x6d, 0x39, 0xcc, 0xc7, 0x11, 0x2c, 0xd0,
+    ]);
+
+    // Block padding boundaries: 55, 56, 63, 64, 65, 128
+    assert!(digest(&[b'x'; 55]) == [
+        0xd5, 0xe2, 0x85, 0x68, 0x3c, 0xd4, 0xef, 0xc0,
+        0x2d, 0x02, 0x1a, 0x5c, 0x62, 0x01, 0x46, 0x94,
+        0x95, 0x89, 0x01, 0x00, 0x5d, 0x6f, 0x71, 0xe8,
+        0x9e, 0x09, 0x89, 0xfa, 0xc7, 0x7e, 0x40, 0x72,
+    ]);
+    assert!(digest(&[b'x'; 56]) == [
+        0x04, 0xc2, 0x62, 0x61, 0x37, 0x0e, 0xe7, 0x54,
+        0x15, 0x49, 0xd1, 0x6d, 0xee, 0x32, 0x0c, 0x72,
+        0x3e, 0x3f, 0xd1, 0x46, 0x71, 0xe6, 0x6a, 0x09,
+        0x9a, 0xfe, 0x0a, 0x37, 0x7c, 0x16, 0x88, 0x8e,
+    ]);
+    assert!(digest(&[b'x'; 63]) == [
+        0x75, 0x22, 0x0b, 0x47, 0x21, 0x82, 0x78, 0xe6,
+        0x56, 0xf2, 0x01, 0x3b, 0xb8, 0xf0, 0xc4, 0x55,
+        0xa2, 0x5e, 0xaf, 0x01, 0xe8, 0x6c, 0x64, 0x92,
+        0x4e, 0x9d, 0x48, 0xd8, 0x97, 0x76, 0xd6, 0xf2,
+    ]);
+    assert!(digest(&[b'x'; 64]) == [
+        0x7c, 0xe1, 0x00, 0x97, 0x1f, 0x64, 0xe7, 0x00,
+        0x1e, 0x8f, 0xe5, 0xa5, 0x19, 0x73, 0xec, 0xdf,
+        0xe1, 0xce, 0xd4, 0x2b, 0xef, 0xe7, 0xee, 0x8d,
+        0x5f, 0xd6, 0x21, 0x95, 0x06, 0xb5, 0x39, 0x3c,
+    ]);
+    assert!(digest(&[b'x'; 65]) == [
+        0x95, 0x37, 0xc5, 0xfd, 0xf1, 0x20, 0x48, 0x2f,
+        0x7d, 0x58, 0xd2, 0x5e, 0x9e, 0xd5, 0x83, 0xf5,
+        0x2c, 0x02, 0xb4, 0xe3, 0x04, 0xea, 0x81, 0x4d,
+        0xb1, 0x63, 0x3a, 0xd5, 0x65, 0xae, 0xd7, 0xe9,
+    ]);
+    assert!(digest(&[b'x'; 128]) == [
+        0x24, 0xda, 0x1b, 0x81, 0xd0, 0xb1, 0x6d, 0xf6,
+        0x42, 0x8e, 0xee, 0x73, 0xc6, 0x9f, 0xcb, 0x2a,
+        0x93, 0xc7, 0x6b, 0xc6, 0xdf, 0x70, 0x6f, 0x0c,
+        0x66, 0x70, 0xfe, 0x6b, 0xfe, 0x80, 0x04, 0x64,
+    ]);
+}
