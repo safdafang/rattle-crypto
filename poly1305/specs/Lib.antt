@@ -1,4 +1,4 @@
--- Formal specification constants and limb invariants for RFC 8439 Poly1305.
+-- Formal specification constants, limb invariants, and GF(2^130 - 5) algebra for RFC 8439 Poly1305.
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 
@@ -13,6 +13,10 @@ BLOCK_SIZE = 16
 
 abbrev pub P1305 : ℕ
 P1305 = 2 ^ 130 - 5
+
+abbrev pub poly_val : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+poly_val h0 h1 h2 h3 h4 =
+    h0 + h1 * 2 ^ 26 + h2 * 2 ^ 52 + h3 * 2 ^ 78 + h4 * 2 ^ 104
 
 abbrev pub poly1305_step : ℕ → ℕ → ℕ → ℕ
 poly1305_step acc block r = ((acc + block) * r) % P1305

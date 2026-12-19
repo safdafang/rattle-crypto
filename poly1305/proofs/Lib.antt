@@ -1,14 +1,166 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.crypto_poly1305.crate.needs use
-    mul_limb-overflow_mul-result-goal, mul_limb-returns-goal
-from native.Nat use mul-le-mul
-from std.Path use refl
+    impl-Poly1305-mul_acc-returns-clause-math-goal, mul_limb-overflow_mul-result-goal,
+    mul_limb-returns-goal
+from Rattle.crypto_poly1305.specs use P1305, poly_val
+from native.Bits use bit_and-two-pow-sub-one
+from native.Nat use add-mul, add-mul-mod_self_right, mul-add, mul-le-mul, mul_assoc, mul_comm
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (auto)
+
+-- Since 2^130 = P1305 + 5, replacing q * 2^130 with q * 5 preserves remainder mod P1305.
+mod_130 : (r q : ℕ) → (r + q * 2 ^ 130) % P1305 ≡ (r + q * 5) % P1305
+mod_130 r q =
+    let split : 2 ^ 130 ≡ 5 + P1305 = omega in
+    let eq : r + q * 2 ^ 130 ≡ (r + q * 5) + q * P1305 =
+        ap (λ x. r + q * x) split
+        ∙ ap (λ x. r + x) (mul-add q 5 P1305)
+        ∙ omega in
+    ap (λ x. x % P1305) eq ∙ add-mul-mod_self_right (r + q * 5) q P1305
+
+carry_wrap_130 : (d0 d1 d2 d3 d4 : ℕ) →
+    let c0 = d0 / 2 ^ 26 in
+    let r0 = bit_and d0 67108863 in
+    let d1' = d1 + c0 in
+    let c1 = d1' / 2 ^ 26 in
+    let r1 = bit_and d1' 67108863 in
+    let d2' = d2 + c1 in
+    let c2 = d2' / 2 ^ 26 in
+    let r2 = bit_and d2' 67108863 in
+    let d3' = d3 + c2 in
+    let c3 = d3' / 2 ^ 26 in
+    let r3 = bit_and d3' 67108863 in
+    let d4' = d4 + c3 in
+    let c4 = d4' / 2 ^ 26 in
+    let r4 = bit_and d4' 67108863 in
+    let wrap0 = r0 + c4 * 5 in
+    let out0 = bit_and wrap0 67108863 in
+    let out1 = r1 + wrap0 / 2 ^ 26 in
+    poly_val out0 out1 r2 r3 r4 % P1305 ≡ poly_val d0 d1 d2 d3 d4 % P1305
+carry_wrap_130 d0 d1 d2 d3 d4 =
+    let c0 = d0 / 2 ^ 26 in
+    let r0 = bit_and d0 67108863 in
+    let d1' = d1 + c0 in
+    let c1 = d1' / 2 ^ 26 in
+    let r1 = bit_and d1' 67108863 in
+    let d2' = d2 + c1 in
+    let c2 = d2' / 2 ^ 26 in
+    let r2 = bit_and d2' 67108863 in
+    let d3' = d3 + c2 in
+    let c3 = d3' / 2 ^ 26 in
+    let r3 = bit_and d3' 67108863 in
+    let d4' = d4 + c3 in
+    let c4 = d4' / 2 ^ 26 in
+    let r4 = bit_and d4' 67108863 in
+    let wrap0 = r0 + c4 * 5 in
+    let out0 = bit_and wrap0 67108863 in
+    let out1 = r1 + wrap0 / 2 ^ 26 in
+    let m0 = bit_and-two-pow-sub-one 26 d0 in
+    let m1 = bit_and-two-pow-sub-one 26 d1' in
+    let m2 = bit_and-two-pow-sub-one 26 d2' in
+    let m3 = bit_and-two-pow-sub-one 26 d3' in
+    let m4 = bit_and-two-pow-sub-one 26 d4' in
+    let mw = bit_and-two-pow-sub-one 26 wrap0 in
+    let base = poly_val r0 r1 r2 r3 r4 in
+    let lhs_eq : poly_val out0 out1 r2 r3 r4 ≡ base + c4 * 5 = omega only mw in
+    let rhs_eq : poly_val d0 d1 d2 d3 d4 ≡ base + c4 * 2 ^ 130 =
+        omega only (m0, m1, m2, m3, m4) in
+    ap (λ x. x % P1305) lhs_eq
+    ∙ sym (mod_130 base c4)
+    ∙ sym (ap (λ x. x % P1305) rhs_eq)
+
+mul_scaled : (a b s : ℕ) → a * (b * s) ≡ (a * b) * s
+mul_scaled a b s = sym (mul_assoc a b s)
+
+mul_pair_scaled : (a sa b sb : ℕ) → (a * sa) * (b * sb) ≡ (a * b) * (sa * sb)
+mul_pair_scaled a sa b sb =
+    mul_assoc a sa (b * sb)
+    ∙ ap (λ x. a * x) (sym (mul_assoc sa b sb) ∙ ap (λ y. y * sb) (mul_comm sa b) ∙ mul_assoc b sa sb)
+    ∙ sym (mul_assoc a b (sa * sb))
+
+poly5_mul_130 : (a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 : ℕ) →
+    let t0 = a0 * b0 + (a1 * b4) * 5 + (a2 * b3) * 5 + (a3 * b2) * 5 + (a4 * b1) * 5 in
+    let t1 = a0 * b1 + a1 * b0 + (a2 * b4) * 5 + (a3 * b3) * 5 + (a4 * b2) * 5 in
+    let t2 = a0 * b2 + a1 * b1 + a2 * b0 + (a3 * b4) * 5 + (a4 * b3) * 5 in
+    let t3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + (a4 * b4) * 5 in
+    let t4 = a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0 in
+    poly_val t0 t1 t2 t3 t4 % P1305
+    ≡ (poly_val a0 a1 a2 a3 a4 * poly_val b0 b1 b2 b3 b4) % P1305
+poly5_mul_130 a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 =
+    let R1 = 2 ^ 26 in let R2 = 2 ^ 52 in let R3 = 2 ^ 78 in let R4 = 2 ^ 104 in
+    let B = poly_val b0 b1 b2 b3 b4 in
+    let row = λ (x : ℕ).
+        mul-add x (b0 + b1 * R1 + b2 * R2 + b3 * R3) (b4 * R4)
+        ∙ ap (λ u. u + x * (b4 * R4))
+            (mul-add x (b0 + b1 * R1 + b2 * R2) (b3 * R3)
+             ∙ ap (λ u. u + x * (b3 * R3))
+                 (mul-add x (b0 + b1 * R1) (b2 * R2)
+                  ∙ ap (λ u. u + x * (b2 * R2)) (mul-add x b0 (b1 * R1)))) in
+    let row0 : a0 * B ≡ a0 * b0 + (a0 * b1) * R1 + (a0 * b2) * R2 + (a0 * b3) * R3 + (a0 * b4) * R4 =
+        row a0 ∙ (λ t. a0 * b0 + mul_scaled a0 b1 R1 t + mul_scaled a0 b2 R2 t + mul_scaled a0 b3 R3 t + mul_scaled a0 b4 R4 t) in
+    let r1 : (a1 * R1) * B ≡ (a1 * b0) * R1 + (a1 * b1) * (R1 * R1) + (a1 * b2) * (R1 * R2) + (a1 * b3) * (R1 * R3) + (a1 * b4) * (R1 * R4) =
+        row (a1 * R1)
+        ∙ (λ t. (mul_assoc a1 R1 b0 ∙ ap (λ z. a1 * z) (mul_comm R1 b0) ∙ sym (mul_assoc a1 b0 R1)) t
+                + mul_pair_scaled a1 R1 b1 R1 t
+                + mul_pair_scaled a1 R1 b2 R2 t
+                + mul_pair_scaled a1 R1 b3 R3 t
+                + mul_pair_scaled a1 R1 b4 R4 t) in
+    let r2 : (a2 * R2) * B ≡ (a2 * b0) * R2 + (a2 * b1) * (R2 * R1) + (a2 * b2) * (R2 * R2) + (a2 * b3) * (R2 * R3) + (a2 * b4) * (R2 * R4) =
+        row (a2 * R2)
+        ∙ (λ t. (mul_assoc a2 R2 b0 ∙ ap (λ z. a2 * z) (mul_comm R2 b0) ∙ sym (mul_assoc a2 b0 R2)) t
+                + mul_pair_scaled a2 R2 b1 R1 t
+                + mul_pair_scaled a2 R2 b2 R2 t
+                + mul_pair_scaled a2 R2 b3 R3 t
+                + mul_pair_scaled a2 R2 b4 R4 t) in
+    let r3 : (a3 * R3) * B ≡ (a3 * b0) * R3 + (a3 * b1) * (R3 * R1) + (a3 * b2) * (R3 * R2) + (a3 * b3) * (R3 * R3) + (a3 * b4) * (R3 * R4) =
+        row (a3 * R3)
+        ∙ (λ t. (mul_assoc a3 R3 b0 ∙ ap (λ z. a3 * z) (mul_comm R3 b0) ∙ sym (mul_assoc a3 b0 R3)) t
+                + mul_pair_scaled a3 R3 b1 R1 t
+                + mul_pair_scaled a3 R3 b2 R2 t
+                + mul_pair_scaled a3 R3 b3 R3 t
+                + mul_pair_scaled a3 R3 b4 R4 t) in
+    let r4 : (a4 * R4) * B ≡ (a4 * b0) * R4 + (a4 * b1) * (R4 * R1) + (a4 * b2) * (R4 * R2) + (a4 * b3) * (R4 * R3) + (a4 * b4) * (R4 * R4) =
+        row (a4 * R4)
+        ∙ (λ t. (mul_assoc a4 R4 b0 ∙ ap (λ z. a4 * z) (mul_comm R4 b0) ∙ sym (mul_assoc a4 b0 R4)) t
+                + mul_pair_scaled a4 R4 b1 R1 t
+                + mul_pair_scaled a4 R4 b2 R2 t
+                + mul_pair_scaled a4 R4 b3 R3 t
+                + mul_pair_scaled a4 R4 b4 R4 t) in
+    let full : poly_val a0 a1 a2 a3 a4 * B ≡ a0 * B + (a1 * R1) * B + (a2 * R2) * B + (a3 * R3) * B + (a4 * R4) * B =
+        add-mul (a0 + a1 * R1 + a2 * R2 + a3 * R3) (a4 * R4) B
+        ∙ ap (λ u. u + (a4 * R4) * B)
+            (add-mul (a0 + a1 * R1 + a2 * R2) (a3 * R3) B
+             ∙ ap (λ u. u + (a3 * R3) * B)
+                 (add-mul (a0 + a1 * R1) (a2 * R2) B
+                  ∙ ap (λ u. u + (a2 * R2) * B) (add-mul a0 (a1 * R1) B))) in
+    let lo =
+        a0 * b0
+        + (a0 * b1 + a1 * b0) * R1
+        + (a0 * b2 + a1 * b1 + a2 * b0) * R2
+        + (a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0) * R3
+        + (a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0) * R4 in
+    let hi =
+        (a1 * b4 + a2 * b3 + a3 * b2 + a4 * b1)
+        + (a2 * b4 + a3 * b3 + a4 * b2) * R1
+        + (a3 * b4 + a4 * b3) * R2
+        + (a4 * b4) * R3 in
+    let prod_eq : poly_val a0 a1 a2 a3 a4 * B ≡ lo + hi * 2 ^ 130 =
+        omega only (full, row0, r1, r2, r3, r4) in
+    let lhs_eq : poly_val
+        (a0 * b0 + (a1 * b4) * 5 + (a2 * b3) * 5 + (a3 * b2) * 5 + (a4 * b1) * 5)
+        (a0 * b1 + a1 * b0 + (a2 * b4) * 5 + (a3 * b3) * 5 + (a4 * b2) * 5)
+        (a0 * b2 + a1 * b1 + a2 * b0 + (a3 * b4) * 5 + (a4 * b3) * 5)
+        (a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + (a4 * b4) * 5)
+        (a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0)
+        ≡ lo + hi * 5 = omega in
+    ap (λ x. x % P1305) lhs_eq
+    ∙ sym (mod_130 lo hi)
+    ∙ sym (ap (λ x. x % P1305) prod_eq)
 
 pub mul_limb-overflow_mul-result {𝓁} : mul_limb-overflow_mul-result-goal {𝓁}
 mul_limb-overflow_mul-result known =
@@ -23,3 +175,83 @@ mul_limb-returns known =
     let prod : known.args.a * known.args.b ≤ 268435455 * 335544319 =
         mul-le-mul {n₂ = 268435455} {m₂ = 335544319} (omega only ha) (omega only hb) in
     (refl, omega only prod)
+
+pub impl-Poly1305-mul_acc-returns-clause-math {𝓁} : impl-Poly1305-mul_acc-returns-clause-math-goal {𝓁}
+impl-Poly1305-mul_acc-returns-clause-math known =
+    let a0 = known.args.h0 in let a1 = known.args.h1 in let a2 = known.args.h2 in
+    let a3 = known.args.h3 in let a4 = known.args.h4 in
+    let b0 = known.args.self.old.r0 in let b1 = known.args.self.old.r1 in
+    let b2 = known.args.self.old.r2 in let b3 = known.args.self.old.r3 in
+    let b4 = known.args.self.old.r4 in
+    let d0 = known.d0.result in let d1 = known.d1.result in let d2 = known.d2.result in
+    let d3 = known.d3.result in let d4 = known.d4.result in
+    let step1 : poly_val (bit_and known.wrap0.result 67108863) known.out1-2.result known.out2.result known.out3.result known.out4.result % P1305
+        ≡ poly_val d0 d1 d2 d3 d4 % P1305 =
+        grind only (carry_wrap_130 d0 d1 d2 d3 d4, known.c.is, known.out0.is, known.d1-2.is, known.c-2.is,
+            known.out1.is, known.d2-2.is, known.c-3.is, known.out2.is, known.d3-2.is, known.c-4.is,
+            known.out3.is, known.d4-2.is, known.c-5.is, known.out4.is, known.wrap0.is, known.out1-2.is) in
+    let m00 : known.mul_limb.result ≡ a0 * b0 =
+        known.mul_limb.ensures.value.0 ∙ ap (λ z. a0 * z) known.r0.is in
+    let m14 : known.mul_limb-2.result ≡ (a1 * b4) * 5 =
+        known.mul_limb-2.ensures.value.0 ∙ ap (λ z. a1 * z) (known.s4.is ∙ ap (λ y. y * 5) known.r4.is) ∙ mul_scaled a1 b4 5 in
+    let m23 : known.mul_limb-3.result ≡ (a2 * b3) * 5 =
+        known.mul_limb-3.ensures.value.0 ∙ ap (λ z. a2 * z) (known.s3.is ∙ ap (λ y. y * 5) known.r3.is) ∙ mul_scaled a2 b3 5 in
+    let m32 : known.mul_limb-4.result ≡ (a3 * b2) * 5 =
+        known.mul_limb-4.ensures.value.0 ∙ ap (λ z. a3 * z) (known.s2.is ∙ ap (λ y. y * 5) known.r2.is) ∙ mul_scaled a3 b2 5 in
+    let m41 : known.mul_limb-5.result ≡ (a4 * b1) * 5 =
+        known.mul_limb-5.ensures.value.0 ∙ ap (λ z. a4 * z) (known.s1.is ∙ ap (λ y. y * 5) known.r1.is) ∙ mul_scaled a4 b1 5 in
+    let m01 : known.mul_limb-6.result ≡ a0 * b1 =
+        known.mul_limb-6.ensures.value.0 ∙ ap (λ z. a0 * z) known.r1.is in
+    let m10 : known.mul_limb-7.result ≡ a1 * b0 =
+        known.mul_limb-7.ensures.value.0 ∙ ap (λ z. a1 * z) known.r0.is in
+    let m24 : known.mul_limb-8.result ≡ (a2 * b4) * 5 =
+        known.mul_limb-8.ensures.value.0 ∙ ap (λ z. a2 * z) (known.s4.is ∙ ap (λ y. y * 5) known.r4.is) ∙ mul_scaled a2 b4 5 in
+    let m33 : known.mul_limb-9.result ≡ (a3 * b3) * 5 =
+        known.mul_limb-9.ensures.value.0 ∙ ap (λ z. a3 * z) (known.s3.is ∙ ap (λ y. y * 5) known.r3.is) ∙ mul_scaled a3 b3 5 in
+    let m42 : known.mul_limb-10.result ≡ (a4 * b2) * 5 =
+        known.mul_limb-10.ensures.value.0 ∙ ap (λ z. a4 * z) (known.s2.is ∙ ap (λ y. y * 5) known.r2.is) ∙ mul_scaled a4 b2 5 in
+    let m02 : known.mul_limb-11.result ≡ a0 * b2 =
+        known.mul_limb-11.ensures.value.0 ∙ ap (λ z. a0 * z) known.r2.is in
+    let m11 : known.mul_limb-12.result ≡ a1 * b1 =
+        known.mul_limb-12.ensures.value.0 ∙ ap (λ z. a1 * z) known.r1.is in
+    let m20 : known.mul_limb-13.result ≡ a2 * b0 =
+        known.mul_limb-13.ensures.value.0 ∙ ap (λ z. a2 * z) known.r0.is in
+    let m34 : known.mul_limb-14.result ≡ (a3 * b4) * 5 =
+        known.mul_limb-14.ensures.value.0 ∙ ap (λ z. a3 * z) (known.s4.is ∙ ap (λ y. y * 5) known.r4.is) ∙ mul_scaled a3 b4 5 in
+    let m43 : known.mul_limb-15.result ≡ (a4 * b3) * 5 =
+        known.mul_limb-15.ensures.value.0 ∙ ap (λ z. a4 * z) (known.s3.is ∙ ap (λ y. y * 5) known.r3.is) ∙ mul_scaled a4 b3 5 in
+    let m03 : known.mul_limb-16.result ≡ a0 * b3 =
+        known.mul_limb-16.ensures.value.0 ∙ ap (λ z. a0 * z) known.r3.is in
+    let m12 : known.mul_limb-17.result ≡ a1 * b2 =
+        known.mul_limb-17.ensures.value.0 ∙ ap (λ z. a1 * z) known.r2.is in
+    let m21 : known.mul_limb-18.result ≡ a2 * b1 =
+        known.mul_limb-18.ensures.value.0 ∙ ap (λ z. a2 * z) known.r1.is in
+    let m30 : known.mul_limb-19.result ≡ a3 * b0 =
+        known.mul_limb-19.ensures.value.0 ∙ ap (λ z. a3 * z) known.r0.is in
+    let m44 : known.mul_limb-20.result ≡ (a4 * b4) * 5 =
+        known.mul_limb-20.ensures.value.0 ∙ ap (λ z. a4 * z) (known.s4.is ∙ ap (λ y. y * 5) known.r4.is) ∙ mul_scaled a4 b4 5 in
+    let m04 : known.mul_limb-21.result ≡ a0 * b4 =
+        known.mul_limb-21.ensures.value.0 ∙ ap (λ z. a0 * z) known.r4.is in
+    let m13 : known.mul_limb-22.result ≡ a1 * b3 =
+        known.mul_limb-22.ensures.value.0 ∙ ap (λ z. a1 * z) known.r3.is in
+    let m22 : known.mul_limb-23.result ≡ a2 * b2 =
+        known.mul_limb-23.ensures.value.0 ∙ ap (λ z. a2 * z) known.r2.is in
+    let m31 : known.mul_limb-24.result ≡ a3 * b1 =
+        known.mul_limb-24.ensures.value.0 ∙ ap (λ z. a3 * z) known.r1.is in
+    let m40 : known.mul_limb-25.result ≡ a4 * b0 =
+        known.mul_limb-25.ensures.value.0 ∙ ap (λ z. a4 * z) known.r0.is in
+    let ds_eq : poly_val d0 d1 d2 d3 d4 ≡ poly_val
+        (a0 * b0 + (a1 * b4) * 5 + (a2 * b3) * 5 + (a3 * b2) * 5 + (a4 * b1) * 5)
+        (a0 * b1 + a1 * b0 + (a2 * b4) * 5 + (a3 * b3) * 5 + (a4 * b2) * 5)
+        (a0 * b2 + a1 * b1 + a2 * b0 + (a3 * b4) * 5 + (a4 * b3) * 5)
+        (a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + (a4 * b4) * 5)
+        (a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0) =
+        omega only (
+            known.d0.is, known.d1.is, known.d2.is, known.d3.is, known.d4.is,
+            m00, m14, m23, m32, m41,
+            m01, m10, m24, m33, m42,
+            m02, m11, m20, m34, m43,
+            m03, m12, m21, m30, m44,
+            m04, m13, m22, m31, m40) in
+    let core_eq = step1 ∙ ap (λ x. x % P1305) ds_eq ∙ poly5_mul_130 a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 in
+    grind only (known.end-self, core_eq)

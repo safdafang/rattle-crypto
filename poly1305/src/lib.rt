@@ -88,31 +88,27 @@ impl Poly1305 {
         }
     }
 
-    fn compress_slice(&mut self, src: &[u8], offset: usize, full_block: bool)
+    /// Multiplies a 5-limb accumulator by key `r` modulo `2^130 - 5` with machine-checked algebraic proof.
+    fn mul_acc(&mut self, h0: u64, h1: u64, h2: u64, h3: u64, h4: u64)
         requires {
-            (offset + 16 ≤ length src.now)
+            (h0 < 268435456)
+            × (h1 < 268435456)
+            × (h2 < 268435456)
+            × (h3 < 268435456)
+            × (h4 < 268435456)
             × specs.KeyBounds self.old.r0 self.old.r1 self.old.r2 self.old.r3 self.old.r4
-            × specs.LimbBounds self.old.h0 self.old.h1 self.old.h2 self.old.h3 self.old.h4
         }
-        ensures {
+        ensures bounds {
             specs.KeyBounds self.new.r0 self.new.r1 self.new.r2 self.new.r3 self.new.r4
             × specs.LimbBounds self.new.h0 self.new.h1 self.new.h2 self.new.h3 self.new.h4
             × (self.new.buf_len ≡ self.old.buf_len)
         }
+        ensures math {
+            specs.poly_val self.new.h0 self.new.h1 self.new.h2 self.new.h3 self.new.h4 % specs.P1305
+            ≡ (specs.poly_val h0 h1 h2 h3 h4
+                * specs.poly_val self.old.r0 self.old.r1 self.old.r2 self.old.r3 self.old.r4) % specs.P1305
+        }
     {
-        let b0 = read_le_u32(src, offset);
-        let b1 = read_le_u32(src, offset + 4);
-        let b2 = read_le_u32(src, offset + 8);
-        let b3 = read_le_u32(src, offset + 12);
-
-        let hibit: u32 = if full_block { 1u32 << 24 } else { 0u32 };
-
-        let h0 = (self.h0 + (b0 & MASK26)) as u64;
-        let h1 = (self.h1 + (((b0 >> 26) | (b1.wrapping_shl(6))) & MASK26)) as u64;
-        let h2 = (self.h2 + (((b1 >> 20) | (b2.wrapping_shl(12))) & MASK26)) as u64;
-        let h3 = (self.h3 + (((b2 >> 14) | (b3.wrapping_shl(18))) & MASK26)) as u64;
-        let h4 = (self.h4 + (((b3 >> 8) | hibit) & 0x01ff_ffff)) as u64;
-
         let r0 = self.r0 as u64;
         let r1 = self.r1 as u64;
         let r2 = self.r2 as u64;
@@ -154,6 +150,34 @@ impl Poly1305 {
         self.h2 = out2;
         self.h3 = out3;
         self.h4 = out4;
+    }
+
+    fn compress_slice(&mut self, src: &[u8], offset: usize, full_block: bool)
+        requires {
+            (offset + 16 ≤ length src.now)
+            × specs.KeyBounds self.old.r0 self.old.r1 self.old.r2 self.old.r3 self.old.r4
+            × specs.LimbBounds self.old.h0 self.old.h1 self.old.h2 self.old.h3 self.old.h4
+        }
+        ensures {
+            specs.KeyBounds self.new.r0 self.new.r1 self.new.r2 self.new.r3 self.new.r4
+            × specs.LimbBounds self.new.h0 self.new.h1 self.new.h2 self.new.h3 self.new.h4
+            × (self.new.buf_len ≡ self.old.buf_len)
+        }
+    {
+        let b0 = read_le_u32(src, offset);
+        let b1 = read_le_u32(src, offset + 4);
+        let b2 = read_le_u32(src, offset + 8);
+        let b3 = read_le_u32(src, offset + 12);
+
+        let hibit: u32 = if full_block { 1u32 << 24 } else { 0u32 };
+
+        let h0 = (self.h0 + (b0 & MASK26)) as u64;
+        let h1 = (self.h1 + (((b0 >> 26) | (b1.wrapping_shl(6))) & MASK26)) as u64;
+        let h2 = (self.h2 + (((b1 >> 20) | (b2.wrapping_shl(12))) & MASK26)) as u64;
+        let h3 = (self.h3 + (((b2 >> 14) | (b3.wrapping_shl(18))) & MASK26)) as u64;
+        let h4 = (self.h4 + (((b3 >> 8) | hibit) & 0x01ff_ffff)) as u64;
+
+        self.mul_acc(h0, h1, h2, h3, h4);
     }
 
     /// Absorbs `data` into the Poly1305 authenticator.
