@@ -1,9 +1,19 @@
--- Formal specification helpers and limb invariants for Curve25519 (GF(2^255 - 19)).
+-- Formal specification helpers, limb invariants, and GF(2^255 - 19) algebra for Curve25519.
 
-from Prim.Native.Nat use ℕ, ◌<◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+pub from Rattle.crypto_ct.specs use AllZero
 
 abbrev pub KEY_SIZE : ℕ
 KEY_SIZE = 32
+
+-- Field prime p = 2^255 - 19.
+abbrev pub P25519 : ℕ
+P25519 = 2 ^ 255 - 19
+
+-- Integer value represented by five radix-2^51 limbs.
+abbrev pub fe_val : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+fe_val l0 l1 l2 l3 l4 =
+    l0 + l1 * 2 ^ 51 + l2 * 2 ^ 102 + l3 * 2 ^ 153 + l4 * 2 ^ 204
 
 -- Each radix-2^51 limb stays strictly below 2^52 (4503599627370496).
 abbrev pub FeBounds : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0

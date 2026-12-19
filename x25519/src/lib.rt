@@ -3,9 +3,11 @@
 
 //! RFC 7748 X25519 elliptic-curve Diffie-Hellman key agreement over Curve25519.
 
+ghost { from std.Bool use true, false };
+
 pub mod fe;
 
-use crypto_ct::zeroize_32;
+use crypto_ct::{ct_is_zero_32, zeroize_32};
 use fe::{
     Fe, fe_add, fe_cswap, fe_from_bytes, fe_invert, fe_mul, fe_mul_small, fe_one, fe_sq, fe_sub,
     fe_to_bytes, fe_zero,
@@ -72,6 +74,19 @@ pub fn x25519(scalar: &[u8; 32], u_coord: &[u8; 32]) -> [u8; 32] {
 /// Derives the 32-byte X25519 public key from a 32-byte secret key.
 pub fn public_key(secret: &[u8; 32]) -> [u8; 32] {
     x25519(secret, &BASEPOINT)
+}
+
+/// Computes X25519 Diffie-Hellman and rejects all-zero low-order shared secrets in constant time.
+pub fn diffie_hellman(secret: &[u8; 32], peer_public: &[u8; 32]) -> (bool, [u8; 32])
+    ensures ok_nonzero { result.0 ≡ true → ¬ (specs.AllZero result.1) }
+    ensures fail_zero { result.0 ≡ false → specs.AllZero result.1 }
+{
+    let shared = x25519(secret, peer_public);
+    if ct_is_zero_32(&shared) {
+        (false, shared)
+    } else {
+        (true, shared)
+    }
 }
 
 #[test]
@@ -179,4 +194,36 @@ fn test_rfc7748_vectors() {
         0xe0, 0x7e, 0x21, 0xc9, 0x47, 0xd1, 0x9e, 0x33,
         0x76, 0xf0, 0x9b, 0x3c, 0x1e, 0x16, 0x17, 0x42,
     ]);
+
+    let (ok_a, dh_a) = diffie_hellman(&alice_sk, &bob_pk);
+    let (ok_b, dh_b) = diffie_hellman(&bob_sk, &alice_pk);
+    assert!(ok_a && ok_b && dh_a == dh_b && dh_a == shared_a);
+
+    // Reject Curve25519 low-order points (RFC 7748 section 6.1)
+    let low_zero = [0u8; 32];
+    let mut low_one = [0u8; 32];
+    low_one[0] = 1;
+    let low_p_minus_1: [u8; 32] = [
+        0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
+    ];
+    let low_ord8_a: [u8; 32] = [
+        0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae,
+        0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4, 0x6a,
+        0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd,
+        0x86, 0x62, 0x05, 0x16, 0x5f, 0x49, 0xb8, 0x00,
+    ];
+    let low_ord8_b: [u8; 32] = [
+        0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24,
+        0xb1, 0xd0, 0xb1, 0x55, 0x9c, 0x83, 0xef, 0x5b,
+        0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c, 0x8e, 0x86,
+        0xd8, 0x22, 0x4e, 0xdd, 0xd0, 0x9f, 0x11, 0x57,
+    ];
+    assert!(!diffie_hellman(&alice_sk, &low_zero).0);
+    assert!(!diffie_hellman(&alice_sk, &low_one).0);
+    assert!(!diffie_hellman(&alice_sk, &low_p_minus_1).0);
+    assert!(!diffie_hellman(&alice_sk, &low_ord8_a).0);
+    assert!(!diffie_hellman(&alice_sk, &low_ord8_b).0);
 }
