@@ -4,7 +4,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.crypto_ed25519.crate.given use
     expand_seed-given, scalar-is_canonical-given, scalar-mul_add_mod_l-given,
-    scalar-reduce_limbs9-given, scalar_mul-given, sign-given, verify-given
+    scalar-reduce_limbs9-given, scalar_mul-given, sign-given, verify-given, verify_strict-given
 from Rattle.crypto_ed25519.specs use FeBounds
 from native.List use length
 from std.Path use ◌≡◌
@@ -73,4 +73,10 @@ abbrev pub verify {𝓁} : verify-given {𝓁, _}
 verify = record {
   unpack_sig = λ now. (now.i ≤ 32) × (length now.r_bytes ≡ 32) × (length now.s_bytes ≡ 32);
   unpack_sig-measure = λ now. 32 - now.i;
+}
+
+abbrev pub verify_strict {𝓁} : verify_strict-given {𝓁, _}
+verify_strict = record {
+  unpack_strict = λ now. (now.i ≤ 32) × (length now.r_bytes ≡ 32) × (length now.s_bytes ≡ 32);
+  unpack_strict-measure = λ now. 32 - now.i;
 }

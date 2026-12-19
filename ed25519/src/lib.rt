@@ -122,6 +122,51 @@ fn point_add(p: ExtPoint, q: ExtPoint) -> ExtPoint
     }
 }
 
+/// Dedicated twisted Edwards point doubling for `a = -1` (4M + 4S).
+fn point_double(p: ExtPoint) -> ExtPoint
+    requires {
+        specs.FeBounds p.x.l0 p.x.l1 p.x.l2 p.x.l3 p.x.l4
+        × specs.FeBounds p.y.l0 p.y.l1 p.y.l2 p.y.l3 p.y.l4
+        × specs.FeBounds p.z.l0 p.z.l1 p.z.l2 p.z.l3 p.z.l4
+        × specs.FeBounds p.t.l0 p.t.l1 p.t.l2 p.t.l3 p.t.l4
+    }
+    ensures {
+        specs.FeBounds result.x.l0 result.x.l1 result.x.l2 result.x.l3 result.x.l4
+        × specs.FeBounds result.y.l0 result.y.l1 result.y.l2 result.y.l3 result.y.l4
+        × specs.FeBounds result.z.l0 result.z.l1 result.z.l2 result.z.l3 result.z.l4
+        × specs.FeBounds result.t.l0 result.t.l1 result.t.l2 result.t.l3 result.t.l4
+    }
+{
+    let a = fe_sq(p.x);
+    let b = fe_sq(p.y);
+    let z2 = fe_sq(p.z);
+    let c = fe_add(z2, z2);
+    let h = fe_add(a, b);
+    let xy_sq = fe_sq(fe_add(p.x, p.y));
+    let e = fe_sub(h, xy_sq);
+    let g = fe_sub(a, b);
+    let f = fe_add(c, g);
+    ExtPoint {
+        x: fe_mul(e, f),
+        y: fe_mul(g, h),
+        z: fe_mul(f, g),
+        t: fe_mul(e, h),
+    }
+}
+
+/// Returns `true` iff `p` lies in the 8-element torsion subgroup (`[8]p == O`).
+fn point_is_small_order(p: ExtPoint) -> bool
+    requires {
+        specs.FeBounds p.x.l0 p.x.l1 p.x.l2 p.x.l3 p.x.l4
+        × specs.FeBounds p.y.l0 p.y.l1 p.y.l2 p.y.l3 p.y.l4
+        × specs.FeBounds p.z.l0 p.z.l1 p.z.l2 p.z.l3 p.z.l4
+        × specs.FeBounds p.t.l0 p.t.l1 p.t.l2 p.t.l3 p.t.l4
+    }
+{
+    let p8 = point_double(point_double(point_double(p)));
+    fe_eq(p8.x, fe_zero()) && fe_eq(p8.y, p8.z)
+}
+
 #[inline]
 fn point_select(choice: u64, a: ExtPoint, b: ExtPoint) -> ExtPoint
     requires {
@@ -172,7 +217,7 @@ fn scalar_mul(scalar: &[u8; 32], p: ExtPoint) -> ExtPoint
         let k_bit = ((scalar[bit / 8] >> (bit % 8)) & 1) as u64;
         let sum = point_add(acc, cur);
         acc = point_select(k_bit, sum, acc);
-        cur = point_add(cur, cur);
+        cur = point_double(cur);
         bit += 1;
     }
     acc
@@ -357,6 +402,42 @@ pub fn verify(pk: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> bool {
     ct_eq_32(&lhs, &rhs)
 }
 
+/// Verifies an Ed25519 signature strictly, rejecting small-order public keys and `R` points
+/// in addition to non-canonical encodings and `S >= L`.
+pub fn verify_strict(pk: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> bool {
+    let mut r_bytes = [0u8; 32];
+    let mut s_bytes = [0u8; 32];
+    let mut i: usize = 0;
+    'unpack_strict: while i < 32 {
+        r_bytes[i] = sig[i];
+        s_bytes[i] = sig[32 + i];
+        i += 1;
+    }
+
+    if !is_canonical(&s_bytes) {
+        return false;
+    }
+
+    let (ok_a, a_pt) = point_decode(pk);
+    if !ok_a || point_is_small_order(a_pt) {
+        return false;
+    }
+    let (ok_r, r_pt) = point_decode(&r_bytes);
+    if !ok_r || point_is_small_order(r_pt) {
+        return false;
+    }
+
+    let mut kh = Sha512::new();
+    kh.update(r_bytes.as_slice());
+    kh.update(pk.as_slice());
+    kh.update(msg);
+    let k = reduce_64(&kh.finalize());
+
+    let lhs = point_encode(scalar_mul(&s_bytes, basepoint()));
+    let rhs = point_encode(point_add(r_pt, scalar_mul(&k, a_pt)));
+    ct_eq_32(&lhs, &rhs)
+}
+
 #[test]
 #[partial]
 fn test_rfc8032_vectors() {
@@ -441,12 +522,25 @@ fn test_rfc8032_vectors() {
         0xc0, 0x27, 0xbe, 0xce, 0xea, 0x1e, 0xc4, 0x0a,
     ]);
     assert!(verify(&pk3, &[0xaf, 0x82], &sig3));
+    assert!(verify_strict(&pk1, &[], &sig1));
+    assert!(verify_strict(&pk2, &[0x72], &sig2));
+    assert!(verify_strict(&pk3, &[0xaf, 0x82], &sig3));
 
     // Tampered signature and non-canonical S >= L rejected
     let mut bad_sig = sig1;
     bad_sig[0] ^= 1;
     assert!(!verify(&pk1, &[], &bad_sig));
+    assert!(!verify_strict(&pk1, &[], &bad_sig));
     let mut non_canon = sig1;
     non_canon[63] = 0xff;
     assert!(!verify(&pk1, &[], &non_canon));
+    assert!(!verify_strict(&pk1, &[], &non_canon));
+
+    // Small-order torsion public key (identity point) with R = identity and S = 0:
+    // satisfies [0]B == O + [k]O under lax checks, must be rejected by verify_strict.
+    let mut id_pk = [0u8; 32];
+    id_pk[0] = 1;
+    let mut torsion_sig = [0u8; 64];
+    torsion_sig[0] = 1;
+    assert!(!verify_strict(&id_pk, b"forged", &torsion_sig));
 }

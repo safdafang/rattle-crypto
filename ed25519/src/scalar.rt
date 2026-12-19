@@ -40,7 +40,7 @@ pub fn is_canonical(bytes: &[u8; 32]) -> bool {
     'cmp_l: while i < 4 {
         let a128 = w[i] as u128;
         let b128 = (L[i] as u128) + (borrow as u128);
-        borrow = if a128 < b128 { 1 } else { 0 };
+        borrow = (a128.wrapping_sub(b128) >> 127) as u64;
         i += 1;
     }
     borrow == 1
@@ -73,10 +73,9 @@ fn reduce_limbs9(mut acc: [u64; 9]) -> [u8; 32] {
         'sub_loop: while j < 9 {
             let a128 = acc[j] as u128;
             let s128 = (sub[j] as u128) + (borrow as u128);
-            let next_borrow: u64 = if a128 < s128 { 1 } else { 0 };
-            let wide = a128 + ((next_borrow as u128) << 64) - s128;
-            diff[j] = (wide & 0xffff_ffff_ffff_ffff) as u64;
-            borrow = next_borrow;
+            let diff_w = a128.wrapping_sub(s128);
+            borrow = (diff_w >> 127) as u64;
+            diff[j] = (diff_w & 0xffff_ffff_ffff_ffff) as u64;
             j += 1;
         }
 
@@ -160,7 +159,7 @@ pub fn mul_add_mod_l(a: &[u8; 32], b: &[u8; 32], c: &[u8; 32]) -> [u8; 32] {
             j += 1;
         }
         let mut k = i + 4;
-        'carry_prop: while carry > 0 && k < 9 {
+        'carry_prop: while k < 9 {
             let sum = (acc[k] as u128) + carry;
             acc[k] = (sum & 0xffff_ffff_ffff_ffff) as u64;
             carry = sum >> 64;
