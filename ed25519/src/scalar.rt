@@ -1,0 +1,173 @@
+//! Constant-time scalar arithmetic modulo the Ed25519 group order L.
+
+use crypto_x25519::fe::ct_select_u64;
+
+// L = 2^252 + 27742317777372353535851937790883648493
+const L: [u64; 4] = [
+    0x5812631a5cf5d3ed,
+    0x14def9dea2f79cd6,
+    0x0000000000000000,
+    0x1000000000000000,
+];
+
+#[inline]
+fn read_le_u64(bytes: &[u8], offset: usize) -> u64
+    requires { offset + 8 ≤ length bytes.now }
+{
+    u64::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+    ])
+}
+
+/// Returns `true` iff the 32-byte little-endian scalar is strictly less than L.
+pub fn is_canonical(bytes: &[u8; 32]) -> bool {
+    let s = bytes.as_slice();
+    let w: [u64; 4] = [
+        read_le_u64(s, 0),
+        read_le_u64(s, 8),
+        read_le_u64(s, 16),
+        read_le_u64(s, 24),
+    ];
+    let mut borrow: u64 = 0;
+    let mut i: usize = 0;
+    'cmp_l: while i < 4 {
+        let a128 = w[i] as u128;
+        let b128 = (L[i] as u128) + (borrow as u128);
+        borrow = if a128 < b128 { 1 } else { 0 };
+        i += 1;
+    }
+    borrow == 1
+}
+
+/// Constant-time reduction of a 512-bit integer (in 9 little-endian u64 limbs) modulo L.
+fn reduce_limbs9(mut acc: [u64; 9]) -> [u8; 32] {
+    let mut step: usize = 0;
+    'reduce_outer: while step < 261 {
+        let shift = 260 - step;
+        let word_off = shift / 64;
+        let bit_off = shift % 64;
+
+        let mut sub = [0u64; 9];
+        let mut i: usize = 0;
+        'build_sub: while i < 4 {
+            let li = L[i];
+            let lo = li.wrapping_shl(bit_off as u32);
+            let hi = if bit_off > 0 { li >> (64 - bit_off) } else { 0 };
+            sub[word_off + i] |= lo;
+            if word_off + i + 1 < 9 {
+                sub[word_off + i + 1] |= hi;
+            }
+            i += 1;
+        }
+
+        let mut diff = [0u64; 9];
+        let mut borrow: u64 = 0;
+        let mut j: usize = 0;
+        'sub_loop: while j < 9 {
+            let a128 = acc[j] as u128;
+            let s128 = (sub[j] as u128) + (borrow as u128);
+            let next_borrow: u64 = if a128 < s128 { 1 } else { 0 };
+            let wide = a128 + ((next_borrow as u128) << 64) - s128;
+            diff[j] = (wide & 0xffff_ffff_ffff_ffff) as u64;
+            borrow = next_borrow;
+            j += 1;
+        }
+
+        let keep = 1 - borrow;
+        let mut k: usize = 0;
+        'select_loop: while k < 9 {
+            acc[k] = ct_select_u64(keep, diff[k], acc[k]);
+            k += 1;
+        }
+
+        step += 1;
+    }
+
+    let o0 = acc[0].to_le_bytes();
+    let o1 = acc[1].to_le_bytes();
+    let o2 = acc[2].to_le_bytes();
+    let o3 = acc[3].to_le_bytes();
+    [
+        o0[0], o0[1], o0[2], o0[3], o0[4], o0[5], o0[6], o0[7],
+        o1[0], o1[1], o1[2], o1[3], o1[4], o1[5], o1[6], o1[7],
+        o2[0], o2[1], o2[2], o2[3], o2[4], o2[5], o2[6], o2[7],
+        o3[0], o3[1], o3[2], o3[3], o3[4], o3[5], o3[6], o3[7],
+    ]
+}
+
+/// Reduces a 64-byte little-endian integer modulo L in constant time.
+pub fn reduce_64(bytes: &[u8; 64]) -> [u8; 32] {
+    let s = bytes.as_slice();
+    let acc: [u64; 9] = [
+        read_le_u64(s, 0),
+        read_le_u64(s, 8),
+        read_le_u64(s, 16),
+        read_le_u64(s, 24),
+        read_le_u64(s, 32),
+        read_le_u64(s, 40),
+        read_le_u64(s, 48),
+        read_le_u64(s, 56),
+        0,
+    ];
+    reduce_limbs9(acc)
+}
+
+#[inline]
+fn mul_u64_wide(a: u64, b: u64) -> u128
+    ensures { (result ≡ a * b) × (result ≤ 340282366920938463426481119284349108225) }
+{
+    (a as u128) * (b as u128)
+}
+
+/// Computes `(a * b + c) mod L` in constant time for 32-byte little-endian scalars.
+pub fn mul_add_mod_l(a: &[u8; 32], b: &[u8; 32], c: &[u8; 32]) -> [u8; 32] {
+    let sa = a.as_slice();
+    let sb = b.as_slice();
+    let sc = c.as_slice();
+
+    let av: [u64; 4] = [
+        read_le_u64(sa, 0), read_le_u64(sa, 8), read_le_u64(sa, 16), read_le_u64(sa, 24),
+    ];
+    let bv: [u64; 4] = [
+        read_le_u64(sb, 0), read_le_u64(sb, 8), read_le_u64(sb, 16), read_le_u64(sb, 24),
+    ];
+    let cv: [u64; 4] = [
+        read_le_u64(sc, 0), read_le_u64(sc, 8), read_le_u64(sc, 16), read_le_u64(sc, 24),
+    ];
+
+    let mut acc = [0u64; 9];
+    acc[0] = cv[0];
+    acc[1] = cv[1];
+    acc[2] = cv[2];
+    acc[3] = cv[3];
+
+    let mut i: usize = 0;
+    'mul_outer: while i < 4 {
+        let mut carry: u128 = 0;
+        let mut j: usize = 0;
+        'mul_inner: while j < 4 {
+            let prod = mul_u64_wide(av[i], bv[j]);
+            let sum = (acc[i + j] as u128) + prod + carry;
+            acc[i + j] = (sum & 0xffff_ffff_ffff_ffff) as u64;
+            carry = sum >> 64;
+            j += 1;
+        }
+        let mut k = i + 4;
+        'carry_prop: while carry > 0 && k < 9 {
+            let sum = (acc[k] as u128) + carry;
+            acc[k] = (sum & 0xffff_ffff_ffff_ffff) as u64;
+            carry = sum >> 64;
+            k += 1;
+        }
+        i += 1;
+    }
+
+    reduce_limbs9(acc)
+}

@@ -1,0 +1,76 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.crypto_ed25519.crate.given use
+    expand_seed-given, scalar-is_canonical-given, scalar-mul_add_mod_l-given,
+    scalar-reduce_limbs9-given, scalar_mul-given, sign-given, verify-given
+from Rattle.crypto_ed25519.specs use FeBounds
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub scalar-is_canonical {𝓁} : scalar-is_canonical-given {𝓁, _}
+scalar-is_canonical = record {
+  cmp_l = λ now. (now.i ≤ 4) × (now.borrow ≤ 1) × (length now.w ≡ 4);
+  cmp_l-measure = λ now. 4 - now.i;
+}
+
+abbrev pub scalar-reduce_limbs9 {𝓁} : scalar-reduce_limbs9-given {𝓁, _}
+scalar-reduce_limbs9 = record {
+  reduce_outer = λ now. (now.step ≤ 261) × (length now.acc ≡ 9);
+  reduce_outer-measure = λ now. 261 - now.step;
+  build_sub = λ now. (now.i ≤ 4) × (now.word_off ≤ 4) × (now.bit_off < 64) × (length now.sub ≡ 9);
+  build_sub-measure = λ now. 4 - now.i;
+  sub_loop = λ now. (now.j ≤ 9) × (now.borrow ≤ 1) × (length now.acc ≡ 9) × (length now.sub ≡ 9) × (length now.diff ≡ 9);
+  sub_loop-measure = λ now. 9 - now.j;
+  select_loop = λ now. (now.k ≤ 9) × (now.keep ≤ 1) × (length now.acc ≡ 9) × (length now.diff ≡ 9);
+  select_loop-measure = λ now. 9 - now.k;
+}
+
+abbrev pub scalar-mul_add_mod_l {𝓁} : scalar-mul_add_mod_l-given {𝓁, _}
+scalar-mul_add_mod_l = record {
+  mul_outer = λ now. (now.i ≤ 4) × (length now.av ≡ 4) × (length now.bv ≡ 4) × (length now.acc ≡ 9);
+  mul_outer-measure = λ now. 4 - now.i;
+  mul_inner = λ now.
+      (now.j ≤ 4)
+      × (now.carry < 2 ^ 64)
+      × (length now.av ≡ 4)
+      × (length now.bv ≡ 4)
+      × (length now.acc ≡ 9);
+  mul_inner-measure = λ now. 4 - now.j;
+  carry_prop = λ now. (now.k ≤ 9) × (now.carry < 2 ^ 64) × (length now.acc ≡ 9);
+  carry_prop-measure = λ now. 9 - now.k;
+}
+
+abbrev pub scalar_mul {𝓁} : scalar_mul-given {𝓁, _}
+scalar_mul = record {
+  smul = λ now.
+      (now.bit ≤ 256)
+      × FeBounds now.acc.x.l0 now.acc.x.l1 now.acc.x.l2 now.acc.x.l3 now.acc.x.l4
+      × FeBounds now.acc.y.l0 now.acc.y.l1 now.acc.y.l2 now.acc.y.l3 now.acc.y.l4
+      × FeBounds now.acc.z.l0 now.acc.z.l1 now.acc.z.l2 now.acc.z.l3 now.acc.z.l4
+      × FeBounds now.acc.t.l0 now.acc.t.l1 now.acc.t.l2 now.acc.t.l3 now.acc.t.l4
+      × FeBounds now.cur.x.l0 now.cur.x.l1 now.cur.x.l2 now.cur.x.l3 now.cur.x.l4
+      × FeBounds now.cur.y.l0 now.cur.y.l1 now.cur.y.l2 now.cur.y.l3 now.cur.y.l4
+      × FeBounds now.cur.z.l0 now.cur.z.l1 now.cur.z.l2 now.cur.z.l3 now.cur.z.l4
+      × FeBounds now.cur.t.l0 now.cur.t.l1 now.cur.t.l2 now.cur.t.l3 now.cur.t.l4;
+  smul-measure = λ now. 256 - now.bit;
+}
+
+abbrev pub expand_seed {𝓁} : expand_seed-given {𝓁, _}
+expand_seed = record {
+  split_h = λ now. (now.i ≤ 32) × (length now.h ≡ 64) × (length now.clamped ≡ 32) × (length now.prefix ≡ 32);
+  split_h-measure = λ now. 32 - now.i;
+}
+
+abbrev pub sign {𝓁} : sign-given {𝓁, _}
+sign = record {
+  pack_sig = λ now. (now.i ≤ 32) × (length now.sig ≡ 64) × (length now.r_enc ≡ 32) × (length now.s ≡ 32);
+  pack_sig-measure = λ now. 32 - now.i;
+}
+
+abbrev pub verify {𝓁} : verify-given {𝓁, _}
+verify = record {
+  unpack_sig = λ now. (now.i ≤ 32) × (length now.r_bytes ≡ 32) × (length now.s_bytes ≡ 32);
+  unpack_sig-measure = λ now. 32 - now.i;
+}

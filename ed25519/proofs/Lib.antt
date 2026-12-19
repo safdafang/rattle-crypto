@@ -1,0 +1,25 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.crypto_ed25519.crate.needs use
+    scalar-mul_u64_wide-overflow_mul-result-goal, scalar-mul_u64_wide-returns-goal
+from native.Nat use mul-le-mul
+from std.Path use refl
+
+pub ruleset default_tactic = (auto)
+
+pub scalar-mul_u64_wide-overflow_mul-result {𝓁} : scalar-mul_u64_wide-overflow_mul-result-goal {𝓁}
+scalar-mul_u64_wide-overflow_mul-result known =
+    let prod : known.args.a * known.args.b ≤ 18446744073709551615 * 18446744073709551615 =
+        mul-le-mul {n₂ = 18446744073709551615} {m₂ = 18446744073709551615}
+            (omega only known.ranges.a) (omega only known.ranges.b) in
+    omega only prod
+
+pub scalar-mul_u64_wide-returns {𝓁} : scalar-mul_u64_wide-returns-goal {𝓁}
+scalar-mul_u64_wide-returns known =
+    let prod : known.args.a * known.args.b ≤ 18446744073709551615 * 18446744073709551615 =
+        mul-le-mul {n₂ = 18446744073709551615} {m₂ = 18446744073709551615}
+            (omega only known.ranges.a) (omega only known.ranges.b) in
+    (refl, prod)

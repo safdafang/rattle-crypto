@@ -1,0 +1,13 @@
+-- Formal specification helpers for RFC 8032 Ed25519.
+
+from Prim.Native.Nat use ℕ
+pub from Rattle.crypto_x25519.specs use FeBounds
+
+abbrev pub SEED_SIZE : ℕ
+SEED_SIZE = 32
+
+abbrev pub PUBLIC_KEY_SIZE : ℕ
+PUBLIC_KEY_SIZE = 32
+
+abbrev pub SIGNATURE_SIZE : ℕ
+SIGNATURE_SIZE = 64

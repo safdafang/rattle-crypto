@@ -1,0 +1,452 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! RFC 8032 Ed25519 digital signatures over Curve25519.
+
+mod scalar;
+
+use crypto_ct::{ct_eq_32, zeroize, zeroize_32};
+use crypto_sha512::{Sha512, digest};
+use crypto_x25519::fe::{
+    Fe, fe_add, fe_from_bytes, fe_from_limbs, fe_invert, fe_mul, fe_neg, fe_one, fe_pow22523,
+    fe_select, fe_sq, fe_sub, fe_to_bytes, fe_zero,
+};
+use scalar::{is_canonical, mul_add_mod_l, reduce_64};
+
+pub const SEED_SIZE: usize = 32;
+pub const PUBLIC_KEY_SIZE: usize = 32;
+pub const SIGNATURE_SIZE: usize = 64;
+
+/// Extended twisted Edwards point `(X : Y : Z : T)` with `x = X/Z`, `y = Y/Z`, `xy = T/Z`.
+#[derive(Clone, Copy)]
+struct ExtPoint {
+    x: Fe,
+    y: Fe,
+    z: Fe,
+    t: Fe,
+}
+
+#[inline]
+fn fe_d() -> Fe
+    ensures { specs.FeBounds result.l0 result.l1 result.l2 result.l3 result.l4 }
+{
+    fe_from_limbs(
+        0x34dca135978a3, 0x1a8283b156ebd, 0x5e7a26001c029, 0x739c663a03cbb, 0x52036cee2b6ff,
+    )
+}
+
+#[inline]
+fn fe_2d() -> Fe
+    ensures { specs.FeBounds result.l0 result.l1 result.l2 result.l3 result.l4 }
+{
+    fe_from_limbs(
+        0x69b9426b2f159, 0x35050762add7a, 0x3cf44c0038052, 0x6738cc7407977, 0x2406d9dc56dff,
+    )
+}
+
+#[inline]
+fn fe_sqrt_m1() -> Fe
+    ensures { specs.FeBounds result.l0 result.l1 result.l2 result.l3 result.l4 }
+{
+    fe_from_limbs(
+        0x61b274a0ea0b0, 0x0d5a5fc8f189d, 0x7ef5e9cbd0c60, 0x78595a6804c9e, 0x2b8324804fc1d,
+    )
+}
+
+#[inline]
+fn identity_point() -> ExtPoint
+    ensures {
+        specs.FeBounds result.x.l0 result.x.l1 result.x.l2 result.x.l3 result.x.l4
+        × specs.FeBounds result.y.l0 result.y.l1 result.y.l2 result.y.l3 result.y.l4
+        × specs.FeBounds result.z.l0 result.z.l1 result.z.l2 result.z.l3 result.z.l4
+        × specs.FeBounds result.t.l0 result.t.l1 result.t.l2 result.t.l3 result.t.l4
+    }
+{
+    ExtPoint { x: fe_zero(), y: fe_one(), z: fe_one(), t: fe_zero() }
+}
+
+#[inline]
+fn basepoint() -> ExtPoint
+    ensures {
+        specs.FeBounds result.x.l0 result.x.l1 result.x.l2 result.x.l3 result.x.l4
+        × specs.FeBounds result.y.l0 result.y.l1 result.y.l2 result.y.l3 result.y.l4
+        × specs.FeBounds result.z.l0 result.z.l1 result.z.l2 result.z.l3 result.z.l4
+        × specs.FeBounds result.t.l0 result.t.l1 result.t.l2 result.t.l3 result.t.l4
+    }
+{
+    let x = fe_from_limbs(
+        0x62d608f25d51a, 0x412a4b4f6592a, 0x75b7171a4b31d, 0x1ff60527118fe, 0x216936d3cd6e5,
+    );
+    let y = fe_from_limbs(
+        0x6666666666658, 0x4cccccccccccc, 0x1999999999999, 0x3333333333333, 0x6666666666666,
+    );
+    let t = fe_from_limbs(
+        0x68ab3a5b7dda3, 0x00eea2a5eadbb, 0x2af8df483c27e, 0x332b375274732, 0x67875f0fd78b7,
+    );
+    ExtPoint { x, y, z: fe_one(), t }
+}
+
+/// Complete unified twisted Edwards point addition (valid for all inputs including doubling).
+fn point_add(p: ExtPoint, q: ExtPoint) -> ExtPoint
+    requires {
+        specs.FeBounds p.x.l0 p.x.l1 p.x.l2 p.x.l3 p.x.l4
+        × specs.FeBounds p.y.l0 p.y.l1 p.y.l2 p.y.l3 p.y.l4
+        × specs.FeBounds p.z.l0 p.z.l1 p.z.l2 p.z.l3 p.z.l4
+        × specs.FeBounds p.t.l0 p.t.l1 p.t.l2 p.t.l3 p.t.l4
+        × specs.FeBounds q.x.l0 q.x.l1 q.x.l2 q.x.l3 q.x.l4
+        × specs.FeBounds q.y.l0 q.y.l1 q.y.l2 q.y.l3 q.y.l4
+        × specs.FeBounds q.z.l0 q.z.l1 q.z.l2 q.z.l3 q.z.l4
+        × specs.FeBounds q.t.l0 q.t.l1 q.t.l2 q.t.l3 q.t.l4
+    }
+    ensures {
+        specs.FeBounds result.x.l0 result.x.l1 result.x.l2 result.x.l3 result.x.l4
+        × specs.FeBounds result.y.l0 result.y.l1 result.y.l2 result.y.l3 result.y.l4
+        × specs.FeBounds result.z.l0 result.z.l1 result.z.l2 result.z.l3 result.z.l4
+        × specs.FeBounds result.t.l0 result.t.l1 result.t.l2 result.t.l3 result.t.l4
+    }
+{
+    let a = fe_mul(fe_sub(p.y, p.x), fe_sub(q.y, q.x));
+    let b = fe_mul(fe_add(p.y, p.x), fe_add(q.y, q.x));
+    let c = fe_mul(fe_mul(p.t, fe_2d()), q.t);
+    let zz = fe_mul(p.z, q.z);
+    let d = fe_add(zz, zz);
+    let e = fe_sub(b, a);
+    let f = fe_sub(d, c);
+    let g = fe_add(d, c);
+    let h = fe_add(b, a);
+    ExtPoint {
+        x: fe_mul(e, f),
+        y: fe_mul(g, h),
+        z: fe_mul(f, g),
+        t: fe_mul(e, h),
+    }
+}
+
+#[inline]
+fn point_select(choice: u64, a: ExtPoint, b: ExtPoint) -> ExtPoint
+    requires {
+        (choice ≤ 1)
+        × specs.FeBounds a.x.l0 a.x.l1 a.x.l2 a.x.l3 a.x.l4
+        × specs.FeBounds a.y.l0 a.y.l1 a.y.l2 a.y.l3 a.y.l4
+        × specs.FeBounds a.z.l0 a.z.l1 a.z.l2 a.z.l3 a.z.l4
+        × specs.FeBounds a.t.l0 a.t.l1 a.t.l2 a.t.l3 a.t.l4
+        × specs.FeBounds b.x.l0 b.x.l1 b.x.l2 b.x.l3 b.x.l4
+        × specs.FeBounds b.y.l0 b.y.l1 b.y.l2 b.y.l3 b.y.l4
+        × specs.FeBounds b.z.l0 b.z.l1 b.z.l2 b.z.l3 b.z.l4
+        × specs.FeBounds b.t.l0 b.t.l1 b.t.l2 b.t.l3 b.t.l4
+    }
+    ensures {
+        specs.FeBounds result.x.l0 result.x.l1 result.x.l2 result.x.l3 result.x.l4
+        × specs.FeBounds result.y.l0 result.y.l1 result.y.l2 result.y.l3 result.y.l4
+        × specs.FeBounds result.z.l0 result.z.l1 result.z.l2 result.z.l3 result.z.l4
+        × specs.FeBounds result.t.l0 result.t.l1 result.t.l2 result.t.l3 result.t.l4
+    }
+{
+    ExtPoint {
+        x: fe_select(choice, a.x, b.x),
+        y: fe_select(choice, a.y, b.y),
+        z: fe_select(choice, a.z, b.z),
+        t: fe_select(choice, a.t, b.t),
+    }
+}
+
+/// Constant-time 256-bit scalar multiplication `[scalar] * p`.
+fn scalar_mul(scalar: &[u8; 32], p: ExtPoint) -> ExtPoint
+    requires {
+        specs.FeBounds p.x.l0 p.x.l1 p.x.l2 p.x.l3 p.x.l4
+        × specs.FeBounds p.y.l0 p.y.l1 p.y.l2 p.y.l3 p.y.l4
+        × specs.FeBounds p.z.l0 p.z.l1 p.z.l2 p.z.l3 p.z.l4
+        × specs.FeBounds p.t.l0 p.t.l1 p.t.l2 p.t.l3 p.t.l4
+    }
+    ensures {
+        specs.FeBounds result.x.l0 result.x.l1 result.x.l2 result.x.l3 result.x.l4
+        × specs.FeBounds result.y.l0 result.y.l1 result.y.l2 result.y.l3 result.y.l4
+        × specs.FeBounds result.z.l0 result.z.l1 result.z.l2 result.z.l3 result.z.l4
+        × specs.FeBounds result.t.l0 result.t.l1 result.t.l2 result.t.l3 result.t.l4
+    }
+{
+    let mut acc = identity_point();
+    let mut cur = p;
+    let mut bit: usize = 0;
+    'smul: while bit < 256 {
+        let k_bit = ((scalar[bit / 8] >> (bit % 8)) & 1) as u64;
+        let sum = point_add(acc, cur);
+        acc = point_select(k_bit, sum, acc);
+        cur = point_add(cur, cur);
+        bit += 1;
+    }
+    acc
+}
+
+fn point_encode(p: ExtPoint) -> [u8; 32]
+    requires {
+        specs.FeBounds p.x.l0 p.x.l1 p.x.l2 p.x.l3 p.x.l4
+        × specs.FeBounds p.y.l0 p.y.l1 p.y.l2 p.y.l3 p.y.l4
+        × specs.FeBounds p.z.l0 p.z.l1 p.z.l2 p.z.l3 p.z.l4
+        × specs.FeBounds p.t.l0 p.t.l1 p.t.l2 p.t.l3 p.t.l4
+    }
+{
+    let z_inv = fe_invert(p.z);
+    let x = fe_mul(p.x, z_inv);
+    let y = fe_mul(p.y, z_inv);
+    let x_bytes = fe_to_bytes(x);
+    let mut out = fe_to_bytes(y);
+    out[31] |= (x_bytes[0] & 1) << 7;
+    out
+}
+
+fn fe_eq(a: Fe, b: Fe) -> bool
+    requires {
+        specs.FeBounds a.l0 a.l1 a.l2 a.l3 a.l4
+        × specs.FeBounds b.l0 b.l1 b.l2 b.l3 b.l4
+    }
+{
+    let ba = fe_to_bytes(a);
+    let bb = fe_to_bytes(b);
+    ct_eq_32(&ba, &bb)
+}
+
+/// Decodes a compressed RFC 8032 point, rejecting non-canonical encodings and off-curve points.
+fn point_decode(bytes: &[u8; 32]) -> (bool, ExtPoint)
+    ensures {
+        specs.FeBounds result.1.x.l0 result.1.x.l1 result.1.x.l2 result.1.x.l3 result.1.x.l4
+        × specs.FeBounds result.1.y.l0 result.1.y.l1 result.1.y.l2 result.1.y.l3 result.1.y.l4
+        × specs.FeBounds result.1.z.l0 result.1.z.l1 result.1.z.l2 result.1.z.l3 result.1.z.l4
+        × specs.FeBounds result.1.t.l0 result.1.t.l1 result.1.t.l2 result.1.t.l3 result.1.t.l4
+    }
+{
+    let sign = bytes[31] >> 7;
+    let mut y_masked = *bytes;
+    y_masked[31] &= 0x7f;
+
+    let y = fe_from_bytes(&y_masked);
+    // Reject non-canonical y >= p.
+    if !ct_eq_32(&y_masked, &fe_to_bytes(y)) {
+        return (false, identity_point());
+    }
+
+    let y2 = fe_sq(y);
+    let u = fe_sub(y2, fe_one());
+    let v = fe_add(fe_mul(fe_d(), y2), fe_one());
+
+    let v2 = fe_sq(v);
+    let v3 = fe_mul(v2, v);
+    let v4 = fe_sq(v2);
+    let v7 = fe_mul(v4, v3);
+    let uv3 = fe_mul(u, v3);
+    let uv7 = fe_mul(u, v7);
+
+    let mut x = fe_mul(uv3, fe_pow22523(uv7));
+    let vx2 = fe_mul(v, fe_sq(x));
+
+    if !fe_eq(vx2, u) {
+        if fe_eq(vx2, fe_neg(u)) {
+            x = fe_mul(x, fe_sqrt_m1());
+        } else {
+            return (false, identity_point());
+        }
+    }
+
+    let x_bytes = fe_to_bytes(x);
+    let x_is_zero = fe_eq(x, fe_zero());
+    if x_is_zero && sign == 1 {
+        return (false, identity_point());
+    }
+
+    if (x_bytes[0] & 1) != sign {
+        x = fe_neg(x);
+    }
+
+    (true, ExtPoint { x, y, z: fe_one(), t: fe_mul(x, y) })
+}
+
+fn expand_seed(seed: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
+    let mut h = digest(seed.as_slice());
+    let mut clamped = [0u8; 32];
+    let mut prefix = [0u8; 32];
+    let mut i: usize = 0;
+    'split_h: while i < 32 {
+        clamped[i] = h[i];
+        prefix[i] = h[32 + i];
+        i += 1;
+    }
+    clamped[0] &= 248;
+    clamped[31] &= 63;
+    clamped[31] |= 64;
+    zeroize(h.as_mut_slice());
+    (clamped, prefix)
+}
+
+/// Derives the 32-byte Ed25519 public key from a 32-byte secret seed.
+pub fn public_key(seed: &[u8; 32]) -> [u8; 32] {
+    let (mut clamped, mut prefix) = expand_seed(seed);
+    let pk = point_encode(scalar_mul(&clamped, basepoint()));
+    zeroize_32(&mut clamped);
+    zeroize_32(&mut prefix);
+    pk
+}
+
+/// Signs `msg` with `seed` per RFC 8032 section 5.1.6 and returns the 64-byte signature.
+pub fn sign(seed: &[u8; 32], msg: &[u8]) -> [u8; 64] {
+    let (mut clamped, mut prefix) = expand_seed(seed);
+    let pk = point_encode(scalar_mul(&clamped, basepoint()));
+
+    let mut rh = Sha512::new();
+    rh.update(prefix.as_slice());
+    rh.update(msg);
+    let mut r_digest = rh.finalize();
+    let mut r = reduce_64(&r_digest);
+    zeroize(r_digest.as_mut_slice());
+    zeroize_32(&mut prefix);
+
+    let r_enc = point_encode(scalar_mul(&r, basepoint()));
+
+    let mut kh = Sha512::new();
+    kh.update(r_enc.as_slice());
+    kh.update(pk.as_slice());
+    kh.update(msg);
+    let k_digest = kh.finalize();
+    let k = reduce_64(&k_digest);
+
+    let s = mul_add_mod_l(&k, &clamped, &r);
+    zeroize_32(&mut clamped);
+    zeroize_32(&mut r);
+
+    let mut sig = [0u8; 64];
+    let mut i: usize = 0;
+    'pack_sig: while i < 32 {
+        sig[i] = r_enc[i];
+        sig[32 + i] = s[i];
+        i += 1;
+    }
+    sig
+}
+
+/// Verifies an RFC 8032 Ed25519 signature strictly (`S < L`, canonical `A` and `R`).
+pub fn verify(pk: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> bool {
+    let mut r_bytes = [0u8; 32];
+    let mut s_bytes = [0u8; 32];
+    let mut i: usize = 0;
+    'unpack_sig: while i < 32 {
+        r_bytes[i] = sig[i];
+        s_bytes[i] = sig[32 + i];
+        i += 1;
+    }
+
+    if !is_canonical(&s_bytes) {
+        return false;
+    }
+
+    let (ok_a, a_pt) = point_decode(pk);
+    if !ok_a {
+        return false;
+    }
+    let (ok_r, r_pt) = point_decode(&r_bytes);
+    if !ok_r {
+        return false;
+    }
+
+    let mut kh = Sha512::new();
+    kh.update(r_bytes.as_slice());
+    kh.update(pk.as_slice());
+    kh.update(msg);
+    let k = reduce_64(&kh.finalize());
+
+    let lhs = point_encode(scalar_mul(&s_bytes, basepoint()));
+    let rhs = point_encode(point_add(r_pt, scalar_mul(&k, a_pt)));
+    ct_eq_32(&lhs, &rhs)
+}
+
+#[test]
+#[partial]
+fn test_rfc8032_vectors() {
+    // Test 1: empty message
+    let seed1: [u8; 32] = [
+        0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60,
+        0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4,
+        0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19,
+        0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60,
+    ];
+    let pk1 = public_key(&seed1);
+    assert!(pk1 == [
+        0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7,
+        0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
+        0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25,
+        0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a,
+    ]);
+    let sig1 = sign(&seed1, &[]);
+    assert!(sig1 == [
+        0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72,
+        0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e, 0x82, 0x8a,
+        0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74,
+        0xd8, 0x73, 0xe0, 0x65, 0x22, 0x49, 0x01, 0x55,
+        0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac,
+        0xc6, 0x1e, 0x39, 0x70, 0x1c, 0xf9, 0xb4, 0x6b,
+        0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24,
+        0x65, 0x51, 0x41, 0x43, 0x8e, 0x7a, 0x10, 0x0b,
+    ]);
+    assert!(verify(&pk1, &[], &sig1));
+    assert!(!verify(&pk1, b"x", &sig1));
+
+    // Test 2: 1-byte message 0x72
+    let seed2: [u8; 32] = [
+        0x4c, 0xcd, 0x08, 0x9b, 0x28, 0xff, 0x96, 0xda,
+        0x9d, 0xb6, 0xc3, 0x46, 0xec, 0x11, 0x4e, 0x0f,
+        0x5b, 0x8a, 0x31, 0x9f, 0x35, 0xab, 0xa6, 0x24,
+        0xda, 0x8c, 0xf6, 0xed, 0x4f, 0xb8, 0xa6, 0xfb,
+    ];
+    let pk2 = public_key(&seed2);
+    assert!(pk2 == [
+        0x3d, 0x40, 0x17, 0xc3, 0xe8, 0x43, 0x89, 0x5a,
+        0x92, 0xb7, 0x0a, 0xa7, 0x4d, 0x1b, 0x7e, 0xbc,
+        0x9c, 0x98, 0x2c, 0xcf, 0x2e, 0xc4, 0x96, 0x8c,
+        0xc0, 0xcd, 0x55, 0xf1, 0x2a, 0xf4, 0x66, 0x0c,
+    ]);
+    let sig2 = sign(&seed2, &[0x72]);
+    assert!(sig2 == [
+        0x92, 0xa0, 0x09, 0xa9, 0xf0, 0xd4, 0xca, 0xb8,
+        0x72, 0x0e, 0x82, 0x0b, 0x5f, 0x64, 0x25, 0x40,
+        0xa2, 0xb2, 0x7b, 0x54, 0x16, 0x50, 0x3f, 0x8f,
+        0xb3, 0x76, 0x22, 0x23, 0xeb, 0xdb, 0x69, 0xda,
+        0x08, 0x5a, 0xc1, 0xe4, 0x3e, 0x15, 0x99, 0x6e,
+        0x45, 0x8f, 0x36, 0x13, 0xd0, 0xf1, 0x1d, 0x8c,
+        0x38, 0x7b, 0x2e, 0xae, 0xb4, 0x30, 0x2a, 0xee,
+        0xb0, 0x0d, 0x29, 0x16, 0x12, 0xbb, 0x0c, 0x00,
+    ]);
+    assert!(verify(&pk2, &[0x72], &sig2));
+
+    // Test 3: 2-byte message 0xaf82
+    let seed3: [u8; 32] = [
+        0xc5, 0xaa, 0x8d, 0xf4, 0x3f, 0x9f, 0x83, 0x7b,
+        0xed, 0xb7, 0x44, 0x2f, 0x31, 0xdc, 0xb7, 0xb1,
+        0x66, 0xd3, 0x85, 0x35, 0x07, 0x6f, 0x09, 0x4b,
+        0x85, 0xce, 0x3a, 0x2e, 0x0b, 0x44, 0x58, 0xf7,
+    ];
+    let pk3 = public_key(&seed3);
+    assert!(pk3 == [
+        0xfc, 0x51, 0xcd, 0x8e, 0x62, 0x18, 0xa1, 0xa3,
+        0x8d, 0xa4, 0x7e, 0xd0, 0x02, 0x30, 0xf0, 0x58,
+        0x08, 0x16, 0xed, 0x13, 0xba, 0x33, 0x03, 0xac,
+        0x5d, 0xeb, 0x91, 0x15, 0x48, 0x90, 0x80, 0x25,
+    ]);
+    let sig3 = sign(&seed3, &[0xaf, 0x82]);
+    assert!(sig3 == [
+        0x62, 0x91, 0xd6, 0x57, 0xde, 0xec, 0x24, 0x02,
+        0x48, 0x27, 0xe6, 0x9c, 0x3a, 0xbe, 0x01, 0xa3,
+        0x0c, 0xe5, 0x48, 0xa2, 0x84, 0x74, 0x3a, 0x44,
+        0x5e, 0x36, 0x80, 0xd7, 0xdb, 0x5a, 0xc3, 0xac,
+        0x18, 0xff, 0x9b, 0x53, 0x8d, 0x16, 0xf2, 0x90,
+        0xae, 0x67, 0xf7, 0x60, 0x98, 0x4d, 0xc6, 0x59,
+        0x4a, 0x7c, 0x15, 0xe9, 0x71, 0x6e, 0xd2, 0x8d,
+        0xc0, 0x27, 0xbe, 0xce, 0xea, 0x1e, 0xc4, 0x0a,
+    ]);
+    assert!(verify(&pk3, &[0xaf, 0x82], &sig3));
+
+    // Tampered signature and non-canonical S >= L rejected
+    let mut bad_sig = sig1;
+    bad_sig[0] ^= 1;
+    assert!(!verify(&pk1, &[], &bad_sig));
+    let mut non_canon = sig1;
+    non_canon[63] = 0xff;
+    assert!(!verify(&pk1, &[], &non_canon));
+}
