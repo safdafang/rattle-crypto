@@ -1,0 +1,9 @@
+-- Formal specification constants for RFC 5869 HKDF-SHA256.
+
+from Prim.Native.Nat use ℕ
+
+abbrev pub HASH_LEN : ℕ
+HASH_LEN = 32
+
+abbrev pub MAX_OKM_LEN : ℕ
+MAX_OKM_LEN = 8160

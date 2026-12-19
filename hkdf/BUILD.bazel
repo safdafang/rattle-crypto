@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "crypto_hkdf",
+    deps = [
+        "@rattle//library/std",
+        "//ct:crypto_ct",
+        "//hmac:crypto_hmac",
+    ],
+)
+
+rattle_test(
+    name = "crypto_hkdf_test",
+    size = "small",
+    crate = ":crypto_hkdf",
+)

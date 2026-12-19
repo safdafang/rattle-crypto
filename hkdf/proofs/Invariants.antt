@@ -1,0 +1,24 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.crypto_hkdf.crate.given use expand-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub expand {𝓁} : expand-given {𝓁, _}
+expand = record {
+  blocks = λ now.
+      (length now.okm.old ≡ length now.args.okm.old)
+      × (length now.prev ≡ 32)
+      × (now.offset ≤ now.total)
+      × (1 ≤ now.counter)
+      × (now.offset < now.total → (now.counter - 1) * 32 ≡ now.offset)
+      × (now.offset < now.total → now.counter ≤ 255);
+  blocks-measure = λ now. now.total - now.offset;
+  copy_out = λ now.
+      (length now.okm.old ≡ length now.args.okm.old)
+      × (length now.prev ≡ 32)
+      × (now.j ≤ now.chunk);
+  copy_out-measure = λ now. now.chunk - now.j;
+}
