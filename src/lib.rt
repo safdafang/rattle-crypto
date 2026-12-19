@@ -1,0 +1,78 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally verified cryptography suite for Rattle.
+
+pub use crypto_aead as aead;
+pub use crypto_blake3 as blake3;
+pub use crypto_chacha20 as chacha20;
+pub use crypto_ct as ct;
+pub use crypto_ed25519 as ed25519;
+pub use crypto_hkdf as hkdf;
+pub use crypto_hmac as hmac;
+pub use crypto_poly1305 as poly1305;
+pub use crypto_sha256 as sha256;
+pub use crypto_sha512 as sha512;
+pub use crypto_x25519 as x25519;
+
+#[test]
+#[partial]
+fn test_end_to_end_authenticated_channel() {
+    // Ephemeral X25519 key agreement between Alice and Bob
+    let alice_sk = blake3::derive_key(b"rattle-crypto test alice x25519", b"seed-a");
+    let bob_sk = blake3::derive_key(b"rattle-crypto test bob x25519", b"seed-b");
+    let alice_pk = x25519::public_key(&alice_sk);
+    let bob_pk = x25519::public_key(&bob_sk);
+
+    let shared_alice = x25519::x25519(&alice_sk, &bob_pk);
+    let shared_bob = x25519::x25519(&bob_sk, &alice_pk);
+    assert!(ct::ct_eq_32(&shared_alice, &shared_bob));
+
+    // Ed25519 identity signature over the handshake transcript
+    let id_seed = sha256::digest(b"alice-ed25519-identity");
+    let id_pk = ed25519::public_key(&id_seed);
+    let mut transcript = [0u8; 64];
+    let mut i: usize = 0;
+    while i < 32 {
+        transcript[i] = alice_pk[i];
+        transcript[32 + i] = bob_pk[i];
+        i += 1;
+    }
+    let transcript_sig = ed25519::sign(&id_seed, &transcript);
+    assert!(ed25519::verify(&id_pk, &transcript, &transcript_sig));
+
+    // Derive AEAD key and nonce from the shared secret via HKDF-SHA256
+    let transcript_hash = blake3::hash(&transcript);
+    let mut derived = [0u8; 44];
+    hkdf::derive(&transcript_hash, &shared_alice, b"channel-v1", &mut derived);
+
+    let mut key = [0u8; 32];
+    let mut nonce = [0u8; 12];
+    let mut j: usize = 0;
+    while j < 32 {
+        key[j] = derived[j];
+        j += 1;
+    }
+    let mut k: usize = 0;
+    while k < 12 {
+        nonce[k] = derived[32 + k];
+        k += 1;
+    }
+
+    // Seal and open an authenticated message
+    let plaintext = b"end-to-end verified x25519 + ed25519 + hkdf + chacha20-poly1305";
+    let mut buf = [0u8; 63];
+    let mut m: usize = 0;
+    while m < 63 {
+        buf[m] = plaintext[m];
+        m += 1;
+    }
+
+    let tag = aead::seal_in_place(&key, &nonce, &transcript_hash, &mut buf);
+    assert!(buf != *plaintext);
+    assert!(aead::open_in_place(&key, &nonce, &transcript_hash, &mut buf, &tag));
+    assert!(buf == *plaintext);
+
+    ct::zeroize_32(&mut key);
+    ct::zeroize(&mut derived);
+}

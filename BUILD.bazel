@@ -1,0 +1,27 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "rattle_crypto",
+    deps = [
+        "@rattle//library/std",
+        "//ct:crypto_ct",
+        "//sha256:crypto_sha256",
+        "//sha512:crypto_sha512",
+        "//blake3:crypto_blake3",
+        "//hmac:crypto_hmac",
+        "//hkdf:crypto_hkdf",
+        "//chacha20:crypto_chacha20",
+        "//poly1305:crypto_poly1305",
+        "//aead:crypto_aead",
+        "//x25519:crypto_x25519",
+        "//ed25519:crypto_ed25519",
+    ],
+)
+
+rattle_test(
+    name = "rattle_crypto_test",
+    size = "small",
+    crate = ":rattle_crypto",
+)
