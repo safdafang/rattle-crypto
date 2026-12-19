@@ -1,0 +1,5 @@
+/bazel-*
+/user.bazelrc
+/.antt-cache/
+.DS_Store
+Thumbs.db
