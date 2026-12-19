@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from Rattle.crypto_hmac.crate.given use impl-HmacSha256-new-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub impl-HmacSha256-new {𝓁} : impl-HmacSha256-new-given {𝓁, _}
+impl-HmacSha256-new = record {
+  copy_hash = λ now. (now.i ≤ 32) × (length now.key_block ≡ 64) × (length now.hashed ≡ 32);
+  copy_hash-measure = λ now. 32 - now.i;
+  copy_key = λ now. (now.i ≤ now.klen) × (now.klen ≤ 64) × (length now.key_block ≡ 64);
+  copy_key-measure = λ now. now.klen - now.i;
+  xor_pads = λ now.
+      (now.i ≤ 64)
+      × (length now.key_block ≡ 64)
+      × (length now.ipad_key ≡ 64)
+      × (length now.outer_key ≡ 64);
+  xor_pads-measure = λ now. 64 - now.i;
+}

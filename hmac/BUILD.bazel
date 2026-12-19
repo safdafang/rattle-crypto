@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "crypto_hmac",
+    deps = [
+        "@rattle//library/std",
+        "//ct:crypto_ct",
+        "//sha256:crypto_sha256",
+    ],
+)
+
+rattle_test(
+    name = "crypto_hmac_test",
+    size = "small",
+    crate = ":crypto_hmac",
+)

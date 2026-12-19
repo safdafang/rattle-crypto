@@ -1,0 +1,12 @@
+-- Formal specifications for RFC 2104 / RFC 4231 HMAC-SHA256.
+
+from Prim.Native.Nat use ℕ
+from native.List use length
+from std.List use List
+from std.Path use ◌≡◌
+
+abbrev pub KEY_BLOCK_SIZE : ℕ
+KEY_BLOCK_SIZE = 64
+
+abbrev pub TAG_SIZE : ℕ
+TAG_SIZE = 32
