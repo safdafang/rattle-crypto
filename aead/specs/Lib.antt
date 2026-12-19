@@ -1,0 +1,13 @@
+-- Formal specification helpers for RFC 8439 ChaCha20-Poly1305 AEAD.
+
+from Prim.Native.Nat use ℕ
+pub from Rattle.crypto_ct.specs use AllZero
+
+abbrev pub KEY_SIZE : ℕ
+KEY_SIZE = 32
+
+abbrev pub NONCE_SIZE : ℕ
+NONCE_SIZE = 12
+
+abbrev pub TAG_SIZE : ℕ
+TAG_SIZE = 16

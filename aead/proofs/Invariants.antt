@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from Rattle.crypto_aead.crate.given use poly1305_key_gen-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub poly1305_key_gen {𝓁} : poly1305_key_gen-given {𝓁, _}
+poly1305_key_gen = record {
+  copy_otk = λ now. (now.i ≤ 32) × (length now.otk ≡ 32) × (length now.blk ≡ 64);
+  copy_otk-measure = λ now. 32 - now.i;
+}

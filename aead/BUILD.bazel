@@ -1,0 +1,19 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "crypto_aead",
+    deps = [
+        "@rattle//library/std",
+        "//ct:crypto_ct",
+        "//chacha20:crypto_chacha20",
+        "//poly1305:crypto_poly1305",
+    ],
+)
+
+rattle_test(
+    name = "crypto_aead_test",
+    size = "small",
+    crate = ":crypto_aead",
+)
