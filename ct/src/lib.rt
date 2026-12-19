@@ -50,6 +50,29 @@ pub fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool
     ct_eq(a.as_slice(), b.as_slice())
 }
 
+/// Constant-time check that every byte in `buf` is zero.
+pub fn ct_is_zero(buf: &[u8]) -> bool
+    ensures zero_true { result ≡ true → specs.AllZero buf.now }
+    ensures zero_false { specs.AllZero buf.now → result ≡ true }
+{
+    let len = buf.len();
+    let mut acc: u8 = 0;
+    let mut i: usize = 0;
+    'check_zero: while i < len {
+        acc |= buf[i];
+        i += 1;
+    }
+    acc == 0
+}
+
+/// Constant-time check that a 32-byte key or shared secret is all zeroes.
+pub fn ct_is_zero_32(buf: &[u8; 32]) -> bool
+    ensures zero_true { result ≡ true → specs.AllZero buf.now }
+    ensures zero_false { specs.AllZero buf.now → result ≡ true }
+{
+    ct_is_zero(buf.as_slice())
+}
+
 /// Overwrites every byte of `buf` with zero.
 pub fn zeroize(buf: &mut [u8])
     ensures len { length buf.new ≡ length buf.old }
@@ -99,6 +122,12 @@ fn test_ct_eq_and_select() {
     assert!(ct_select_u8(false, 0xaa, 0x55) == 0x55);
 
     zeroize_16(&mut c);
+    assert!(ct_is_zero(&c));
+    assert!(!ct_is_zero(&a));
+    assert!(ct_is_zero_32(&[0u8; 32]));
+    let mut nz = [0u8; 32];
+    nz[31] = 1;
+    assert!(!ct_is_zero_32(&nz));
     let mut i: usize = 0;
     while i < 16 {
         assert!(c[i] == 0);

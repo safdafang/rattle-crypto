@@ -2,7 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.crypto_ct.crate.given use ct_eq-given, zeroize-given
+from Rattle.crypto_ct.crate.given use ct_eq-given, ct_is_zero-given, zeroize-given
 from native.List use get_or, length
 from std.Path use ◌≡◌
 
@@ -13,6 +13,15 @@ ct_eq = record {
       × (now.diff ≡ 0 → (k : ℕ) → k < now.i → get_or now.args.a.now k 0 ≡ get_or now.args.b.now k 0)
       × (((k : ℕ) → k < now.i → get_or now.args.a.now k 0 ≡ get_or now.args.b.now k 0) → now.diff ≡ 0);
   scan-measure = λ now. now.len - now.i;
+}
+
+abbrev pub ct_is_zero {𝓁} : ct_is_zero-given {𝓁, _}
+ct_is_zero = record {
+  check_zero = λ now.
+      (now.i ≤ now.len)
+      × (now.acc ≡ 0 → (k : ℕ) → k < now.i → get_or now.args.buf.now k 0 ≡ 0)
+      × (((k : ℕ) → k < now.i → get_or now.args.buf.now k 0 ≡ 0) → now.acc ≡ 0);
+  check_zero-measure = λ now. now.len - now.i;
 }
 
 abbrev pub zeroize {𝓁} : zeroize-given {𝓁, _}

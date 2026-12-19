@@ -3,7 +3,8 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements
-from Rattle.crypto_ct.crate.needs use ct_eq-scan-preserved-goal, ct_select_u8-returns-goal
+from Rattle.crypto_ct.crate.needs use
+    ct_eq-scan-preserved-goal, ct_is_zero-check_zero-preserved-goal, ct_select_u8-returns-goal
 from native.Bits use
     bit_and-two-pow-sub-one, bit_and-zero, bit_or-eq-zero_iff, bit_or-zero, bit_xor-eq-zero_iff,
     bit_xor_self, zero-bit_or
@@ -65,4 +66,29 @@ ct_eq-scan-preserved known =
         let xor0 : bit_xor av bv ≡ 0 =
             subst (λ x. bit_xor av x ≡ 0) ab_eq (bit_xor_self av) in
         known.diff.is ∙ (λ t. bit_or (prev0 t) (xor0 t)) ∙ zero-bit_or 0
+    )
+
+pub ct_is_zero-check_zero-preserved {𝓁} : ct_is_zero-check_zero-preserved-goal {𝓁}
+ct_is_zero-check_zero-preserved known =
+    let buf = known.args.buf.now in
+    let idx = known.check_zero.i in
+    let bv = known.element-buf.value in
+    let (_, zero_imp, eq_imp) = known.check_zero.invariant in
+    let bv_eq : bv ≡ get_or buf idx 0 = elem_eq_get_or buf idx bv known.element-buf.is in
+    ( omega only (known.check_zero-test.is, known.i.is)
+    , λ h0 k hk.
+        let both : (known.check_zero.acc ≡ 0) × (bv ≡ 0) =
+            (bit_or-eq-zero_iff known.check_zero.acc bv).0 (sym known.acc.is ∙ h0) in
+        let at_idx : get_or buf idx 0 ≡ 0 = sym bv_eq ∙ both.1 in
+        elim (dec_lt k idx) [
+          | yes lt ↦ zero_imp both.0 k lt
+          | no nlt ↦
+              let same : idx ≡ k = omega only (hk, known.i.is, nlt) in
+              subst (λ j. get_or buf j 0 ≡ 0) same at_idx
+        ]
+    , λ hall.
+        let prev0 : known.check_zero.acc ≡ 0 =
+            eq_imp (λ k hk. hall k (omega only (hk, known.i.is))) in
+        let at_idx : bv ≡ 0 = bv_eq ∙ hall idx (omega only known.i.is) in
+        known.acc.is ∙ (λ t. bit_or (prev0 t) (at_idx t)) ∙ zero-bit_or 0
     )
