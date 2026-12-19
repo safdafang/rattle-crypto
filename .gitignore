@@ -1,5 +1,6 @@
 /bazel-*
 /user.bazelrc
+/MODULE.bazel.lock
 /.antt-cache/
 .DS_Store
 Thumbs.db
