@@ -1,7 +1,10 @@
--- Formal specification helpers for RFC 8439 ChaCha20-Poly1305 AEAD.
+-- Formal specification helpers and round-trip soundness for RFC 8439 ChaCha20-Poly1305 AEAD.
 
 from Prim.Native.Nat use ℕ
-pub from Rattle.crypto_ct.specs use AllZero
+pub from Rattle.crypto_chacha20.specs use IsXorStream, xor_involution
+pub from Rattle.crypto_ct.specs use AllZero, BytesEq
+from std.List use List
+from std.Path use sym
 
 abbrev pub KEY_SIZE : ℕ
 KEY_SIZE = 32
@@ -11,3 +14,12 @@ NONCE_SIZE = 12
 
 abbrev pub TAG_SIZE : ℕ
 TAG_SIZE = 16
+
+-- Round-trip soundness: sealing pt to ct and successfully opening ct to pt2 recovers exact pt.
+pub aead_round_trip : (key nonce pt ct pt2 : List ℕ)
+    → IsXorStream key 1 nonce pt ct
+    → IsXorStream key 1 nonce ct pt2
+    → BytesEq pt pt2
+aead_round_trip key nonce pt ct pt2 h_seal h_open =
+    let h = xor_involution key 1 nonce pt ct pt2 h_seal h_open in
+    (sym h.0, λ i hi. sym (h.1 i hi))

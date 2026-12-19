@@ -3,7 +3,7 @@
 
 //! RFC 8439 ChaCha20-Poly1305 authenticated encryption with associated data (AEAD).
 
-ghost { from std.Bool use false };
+ghost { from std.Bool use true, false };
 
 use crypto_chacha20::{apply_keystream, block};
 use crypto_ct::{ct_eq_16, zeroize, zeroize_32, zeroize_64};
@@ -46,7 +46,8 @@ pub fn seal_in_place(
     aad: &[u8],
     buffer: &mut [u8],
 ) -> [u8; 16]
-    ensures { length buffer.new ≡ length buffer.old }
+    ensures len { length buffer.new ≡ length buffer.old }
+    ensures stream { specs.IsXorStream key.now 1 nonce.now buffer.old buffer.new }
 {
     let mut otk = poly1305_key_gen(key, nonce);
     apply_keystream(key, 1, nonce, buffer);
@@ -65,6 +66,7 @@ pub fn open_in_place(
     tag: &[u8; 16],
 ) -> bool
     ensures len { length buffer.new ≡ length buffer.old }
+    ensures ok_stream { result ≡ true → specs.IsXorStream key.now 1 nonce.now buffer.old buffer.new }
     ensures fail_zeroed { result ≡ false → specs.AllZero buffer.new }
 {
     let mut otk = poly1305_key_gen(key, nonce);
