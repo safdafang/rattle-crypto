@@ -1,0 +1,150 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from Rattle.crypto_chacha20.crate.needs use
+    apply_keystream-blocks-preserved-goal, apply_keystream-bytes-preserved-goal,
+    block_words-returns-goal, block_words-rounds-preserved-goal, read_le-returns-goal
+from Rattle.crypto_chacha20.specs use
+    add_words, chacha20_block, double_round, keystream_byte, rounds, rounds-suc, rounds-zero
+from native.Decide use dec_lt
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-set-ne,
+    get_or-set_same, length, length-set, lengths, set
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, with_elements, elements, lengths)
+
+elem_eq_get_or : (xs : List ℕ) (i v : ℕ) → get_elem? xs i ≡ some v → v ≡ get_or xs i 0
+elem_eq_get_or xs i v h = grind only (h, get_elem?-eq-get_or, get_elem?-eq-none)
+
+pub read_le-returns {𝓁} : read_le-returns-goal {𝓁}
+read_le-returns known =
+    let xs = known.args.bytes.now in
+    let off = known.args.offset in
+    let b0 = elem_eq_get_or xs off known.element-bytes.value known.element-bytes.is in
+    let b1 = elem_eq_get_or xs (off + 1) known.element-bytes-2.value known.element-bytes-2.is in
+    let b2 = elem_eq_get_or xs (off + 2) known.element-bytes-3.value known.element-bytes-3.is in
+    let b3 = elem_eq_get_or xs (off + 3) known.element-bytes-4.value known.element-bytes-4.is in
+    grind only (known.from_le_bytes.ensures.value, b0, b1, b2, b3)
+
+pub block_words-rounds-preserved {𝓁} : block_words-rounds-preserved-goal {𝓁}
+block_words-rounds-preserved known =
+    let (r_le, inv_eq) = known.rounds.invariant in
+    let step : 10 - known.rounds.r ≡ suc (10 - known.r.result) =
+        omega only (known.rounds-test.is, known.r.is) in
+    let step_eq : rounds (10 - known.r.result) (double_round known.rounds.s)
+        ≡ rounds (10 - known.rounds.r) known.rounds.s =
+        sym (rounds-suc (10 - known.r.result) known.rounds.s)
+        ∙ ap (λ n. rounds n known.rounds.s) (sym step) in
+    ( omega only (known.rounds-test.is, known.r.is)
+    , ap (rounds (10 - known.r.result)) known.double_round-s.ensures.value ∙ step_eq ∙ inv_eq
+    )
+
+pub block_words-returns {𝓁} : block_words-returns-goal {𝓁}
+block_words-returns known =
+    let (r_le, inv_eq) = known.rounds.invariant in
+    let z : 10 - known.rounds.r ≡ zero = omega only (r_le, known.rounds-test.is) in
+    let s_eq : known.rounds.s ≡ rounds 10 known.init_state-init-1.result =
+        sym (rounds-zero known.rounds.s)
+        ∙ sym (ap (λ n. rounds n known.rounds.s) z) ∙ inv_eq in
+    known.add_states.ensures.value
+    ∙ (λ t. add_words (s_eq t) known.init_state-init-1.result)
+    ∙ ap (λ i. add_words (rounds 10 i) i) known.init_state-init-1.ensures.value
+
+pub apply_keystream-bytes-preserved {𝓁} : apply_keystream-bytes-preserved-goal {𝓁}
+apply_keystream-bytes-preserved known =
+    let key = known.args.key.now in
+    let ctr = known.args.counter in
+    let nonce = known.args.nonce.now in
+    let old0 = known.args.data.old in
+    let cur = known.bytes.data in
+    let off = known.blocks.offset in
+    let len = known.len-len.result in
+    let j = known.bytes.j in
+    let data_v = known.element-data.value in
+    let ks_v = known.element-ks.value in
+    let next_val = bit_xor data_v ks_v in
+    let (blen, off_le, off_mod, bc_eq, _, _) = known.blocks.invariant in
+    let (clen, j_le, bdone, btodo) = known.bytes.invariant in
+    let chunk_bounds : (known.if-rem-lt64.chunk ≤ 64) × (off + known.if-rem-lt64.chunk ≤ len) =
+        elim known.if-rem-lt64.branch [
+          | inl w ↦ (omega only (w.if-rem-lt64.is, w.chunk-is), omega only (w.chunk-is, known.rem.is, off_le))
+          | inr w ↦ (omega only w.chunk-is, omega only (w.if-rem-lt64.is, w.chunk-is, known.rem.is, off_le))
+        ] in
+    let pos_lt : off + j < length cur =
+        omega only (clen, known.len-len.ensures.value, known.bytes-test.is, chunk_bounds.1) in
+    let off_aligned : off % 64 ≡ 0 = off_mod known.blocks-test.is in
+    let bc_now : known.blocks.blk_ctr ≡ (ctr + off / 64) % 2 ^ 32 = bc_eq known.blocks-test.is in
+    let bc_at : known.blocks.blk_ctr ≡ (ctr + (off + j) / 64) % 2 ^ 32 =
+        omega only (bc_now, off_aligned, known.bytes-test.is, chunk_bounds.0) in
+    let j_mod : j ≡ (off + j) % 64 =
+        omega only (off_aligned, known.bytes-test.is, chunk_bounds.0) in
+    let data_v_eq : data_v ≡ get_or old0 (off + j) 0 =
+        elem_eq_get_or cur (off + j) data_v known.element-data.is
+        ∙ btodo (off + j) (omega only) (omega only (known.bytes-test.is, chunk_bounds.1)) in
+    let ks_v_eq : ks_v ≡ keystream_byte key ctr nonce (off + j) =
+        elem_eq_get_or known.block-ks.result j ks_v known.element-ks.is
+        ∙ ap (λ blk. get_or blk j 0) known.block-ks.ensures.value
+        ∙ (λ t. get_or (chacha20_block key (bc_at t) nonce) (j_mod t) 0) in
+    let at_pos : get_or (set cur (off + j) next_val) (off + j) 0
+        ≡ bit_xor (get_or old0 (off + j) 0) (keystream_byte key ctr nonce (off + j)) =
+        get_or-set_same cur (off + j) next_val 0 pos_lt
+        ∙ (λ t. bit_xor (data_v_eq t) (ks_v_eq t)) in
+    ( length-set cur (off + j) next_val ∙ clen
+    , omega only (known.bytes-test.is, known.j.is)
+    , λ i hi. elim (dec_lt i (off + j)) [
+        | yes earlier ↦
+            get_or-set-ne cur (off + j) i next_val 0 (λ e. omega only (e, earlier))
+            ∙ bdone i earlier
+        | no not_earlier ↦
+            let same : off + j ≡ i = omega only (hi, known.j.is, not_earlier) in
+            subst (λ idx. get_or (set cur (off + j) next_val) idx 0
+                ≡ bit_xor (get_or old0 idx 0) (keystream_byte key ctr nonce idx)) same at_pos
+      ]
+    , λ i lo hi.
+        get_or-set-ne cur (off + j) i next_val 0 (λ e. omega only (e, lo, known.j.is))
+        ∙ btodo i (omega only (lo, known.j.is)) hi
+    )
+
+pub apply_keystream-blocks-preserved {𝓁} : apply_keystream-blocks-preserved-goal {𝓁}
+apply_keystream-blocks-preserved known =
+    let off = known.blocks.offset in
+    let len = known.len-len.result in
+    let chunk = known.if-rem-lt64.chunk in
+    let (blen, off_le, off_mod, bc_eq, _, _) = known.blocks.invariant in
+    let (clen, j_le, bdone, btodo) = known.bytes.invariant in
+    let j_eq : known.bytes.j ≡ chunk = omega only (j_le, known.bytes-test.is) in
+    let off_next_eq : known.offset.result ≡ off + known.bytes.j =
+        omega only (known.offset.is, j_eq) in
+    let off_next_le : known.offset.result ≤ len =
+        elim known.if-rem-lt64.branch [
+          | inl w ↦ omega only (w.chunk-is, known.rem.is, off_le, known.offset.is)
+          | inr w ↦ omega only (w.if-rem-lt64.is, w.chunk-is, known.rem.is, off_le, known.offset.is)
+        ] in
+    let chunk_if_more : known.offset.result < len → chunk ≡ 64 = λ more.
+        elim known.if-rem-lt64.branch [
+          | inl w ↦ absurd (omega only (w.chunk-is, known.rem.is, off_le, known.offset.is, more))
+          | inr w ↦ w.chunk-is
+        ] in
+    let off_aligned : off % 64 ≡ 0 = off_mod known.blocks-test.is in
+    let bc_now : known.blocks.blk_ctr ≡ (known.args.counter + off / 64) % 2 ^ 32 =
+        bc_eq known.blocks-test.is in
+    let bc_next : known.wrapping_add-blk_ctr.result ≡ (known.blocks.blk_ctr + 1) % 2 ^ 32 =
+        omega only (known.wrapping_add-blk_ctr.ensures.low_bits, known.wrapping_add-blk_ctr.range) in
+    ( clen
+    , off_next_le
+    , λ more.
+        let c64 = chunk_if_more more in
+        omega only (off_aligned, c64, known.offset.is)
+    , λ more.
+        let c64 = chunk_if_more more in
+        omega only (bc_next, bc_now, off_aligned, c64, known.offset.is)
+    , λ i hi. bdone i (omega only (hi, off_next_eq))
+    , λ i lo hi. btodo i (omega only (lo, off_next_eq)) hi
+    )
