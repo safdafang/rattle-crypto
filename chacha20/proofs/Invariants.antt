@@ -2,7 +2,9 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.crypto_chacha20.crate.given use apply_keystream-given, block_words-given
+from Rattle.crypto_chacha20.crate.given use
+    apply_keystream-given, block_words-given, simd-apply_keystream_simd-given,
+    simd-xor_8_blocks-given
 from Rattle.crypto_chacha20.specs use keystream_byte, rounds
 from native.List use get_or, length
 from std.Path use ◌≡◌
@@ -39,4 +41,16 @@ apply_keystream = record {
       × ((i : ℕ) → now.offset + now.j ≤ i → i < now.len
           → get_or now.data.old i 0 ≡ get_or now.args.data.old i 0);
   bytes-measure = λ now. now.chunk - now.j;
+}
+
+abbrev pub simd-xor_8_blocks {𝓁} : simd-xor_8_blocks-given {𝓁, _}
+simd-xor_8_blocks = record {
+  simd_rounds = λ now. now.r ≤ 10;
+  simd_rounds-measure = λ now. 10 - now.r;
+}
+
+abbrev pub simd-apply_keystream_simd {𝓁} : simd-apply_keystream_simd-given {𝓁, _}
+simd-apply_keystream_simd = record {
+  simd_chunks = λ now. (now.offset ≤ now.len) × (length now.data.old ≡ length now.args.data.old);
+  simd_chunks-measure = λ now. now.len - now.offset;
 }

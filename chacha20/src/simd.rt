@@ -1,0 +1,167 @@
+//! Safe 8-block (512-byte) vertical SIMD ChaCha20 over `core::simd::u32x8` (AVX2 on x86-64).
+
+use core::simd::u32x8;
+use crate::{apply_keystream, init_state};
+
+#[inline]
+fn rotl_8x(x: u32x8, n: u32) -> u32x8
+    requires { (0 < n) × (n < 32) }
+{
+    (x << u32x8::splat(n)) | (x >> u32x8::splat(32 - n))
+}
+
+#[inline]
+fn qr_8x(mut a: u32x8, mut b: u32x8, mut c: u32x8, mut d: u32x8) -> (u32x8, u32x8, u32x8, u32x8) {
+    a = a + b;
+    d = rotl_8x(d ^ a, 16);
+    c = c + d;
+    b = rotl_8x(b ^ c, 12);
+    a = a + b;
+    d = rotl_8x(d ^ a, 8);
+    c = c + d;
+    b = rotl_8x(b ^ c, 7);
+    (a, b, c, d)
+}
+
+#[inline]
+fn xor_word_lane(data: &mut [u8], base: usize, word_idx: usize, w: u32)
+    requires { (word_idx < 16) × (base + 64 ≤ length data.old) }
+    ensures { length data.new ≡ length data.old }
+{
+    let b = w.to_le_bytes();
+    let off = base + word_idx * 4;
+    data[off] ^= b[0];
+    data[off + 1] ^= b[1];
+    data[off + 2] ^= b[2];
+    data[off + 3] ^= b[3];
+}
+
+#[inline]
+fn xor_vec_word(data: &mut [u8], offset: usize, word_idx: usize, v: u32x8)
+    requires { (word_idx < 16) × (offset + 512 ≤ length data.old) }
+    ensures { length data.new ≡ length data.old }
+{
+    let arr = v.to_array();
+    xor_word_lane(data, offset, word_idx, arr[0]);
+    xor_word_lane(data, offset + 64, word_idx, arr[1]);
+    xor_word_lane(data, offset + 128, word_idx, arr[2]);
+    xor_word_lane(data, offset + 192, word_idx, arr[3]);
+    xor_word_lane(data, offset + 256, word_idx, arr[4]);
+    xor_word_lane(data, offset + 320, word_idx, arr[5]);
+    xor_word_lane(data, offset + 384, word_idx, arr[6]);
+    xor_word_lane(data, offset + 448, word_idx, arr[7]);
+}
+
+/// XORs 8 consecutive 64-byte blocks (512 bytes) starting at `data[offset..offset + 512]`
+/// in parallel using 256-bit `u32x8` vectors.
+pub fn xor_8_blocks(
+    key: &[u8; 32],
+    counter: u32,
+    nonce: &[u8; 12],
+    data: &mut [u8],
+    offset: usize,
+)
+    requires { offset + 512 ≤ length data.old }
+    ensures { length data.new ≡ length data.old }
+{
+    let init = init_state(key, counter, nonce);
+
+    let i0 = u32x8::splat(init.w0);
+    let i1 = u32x8::splat(init.w1);
+    let i2 = u32x8::splat(init.w2);
+    let i3 = u32x8::splat(init.w3);
+    let i4 = u32x8::splat(init.w4);
+    let i5 = u32x8::splat(init.w5);
+    let i6 = u32x8::splat(init.w6);
+    let i7 = u32x8::splat(init.w7);
+    let i8 = u32x8::splat(init.w8);
+    let i9 = u32x8::splat(init.w9);
+    let i10 = u32x8::splat(init.w10);
+    let i11 = u32x8::splat(init.w11);
+    let i12 = u32x8::from_array([
+        counter,
+        counter.wrapping_add(1),
+        counter.wrapping_add(2),
+        counter.wrapping_add(3),
+        counter.wrapping_add(4),
+        counter.wrapping_add(5),
+        counter.wrapping_add(6),
+        counter.wrapping_add(7),
+    ]);
+    let i13 = u32x8::splat(init.w13);
+    let i14 = u32x8::splat(init.w14);
+    let i15 = u32x8::splat(init.w15);
+
+    let mut v0 = i0;
+    let mut v1 = i1;
+    let mut v2 = i2;
+    let mut v3 = i3;
+    let mut v4 = i4;
+    let mut v5 = i5;
+    let mut v6 = i6;
+    let mut v7 = i7;
+    let mut v8 = i8;
+    let mut v9 = i9;
+    let mut v10 = i10;
+    let mut v11 = i11;
+    let mut v12 = i12;
+    let mut v13 = i13;
+    let mut v14 = i14;
+    let mut v15 = i15;
+
+    let mut r: usize = 0;
+    'simd_rounds: while r < 10 {
+        // Column rounds
+        let (a0, a4, a8, a12) = qr_8x(v0, v4, v8, v12);
+        let (a1, a5, a9, a13) = qr_8x(v1, v5, v9, v13);
+        let (a2, a6, a10, a14) = qr_8x(v2, v6, v10, v14);
+        let (a3, a7, a11, a15) = qr_8x(v3, v7, v11, v15);
+        // Diagonal rounds
+        let (b0, b5, b10, b15) = qr_8x(a0, a5, a10, a15);
+        let (b1, b6, b11, b12) = qr_8x(a1, a6, a11, a12);
+        let (b2, b7, b8, b13) = qr_8x(a2, a7, a8, a13);
+        let (b3, b4, b9, b14) = qr_8x(a3, a4, a9, a14);
+        v0 = b0; v1 = b1; v2 = b2; v3 = b3;
+        v4 = b4; v5 = b5; v6 = b6; v7 = b7;
+        v8 = b8; v9 = b9; v10 = b10; v11 = b11;
+        v12 = b12; v13 = b13; v14 = b14; v15 = b15;
+        r += 1;
+    }
+
+    xor_vec_word(data, offset, 0, v0 + i0);
+    xor_vec_word(data, offset, 1, v1 + i1);
+    xor_vec_word(data, offset, 2, v2 + i2);
+    xor_vec_word(data, offset, 3, v3 + i3);
+    xor_vec_word(data, offset, 4, v4 + i4);
+    xor_vec_word(data, offset, 5, v5 + i5);
+    xor_vec_word(data, offset, 6, v6 + i6);
+    xor_vec_word(data, offset, 7, v7 + i7);
+    xor_vec_word(data, offset, 8, v8 + i8);
+    xor_vec_word(data, offset, 9, v9 + i9);
+    xor_vec_word(data, offset, 10, v10 + i10);
+    xor_vec_word(data, offset, 11, v11 + i11);
+    xor_vec_word(data, offset, 12, v12 + i12);
+    xor_vec_word(data, offset, 13, v13 + i13);
+    xor_vec_word(data, offset, 14, v14 + i14);
+    xor_vec_word(data, offset, 15, v15 + i15);
+}
+
+/// Applies the ChaCha20 keystream using 8-block (512-byte) `u32x8` SIMD chunks
+/// and finishes any `< 512`-byte tail with the scalar path.
+pub fn apply_keystream_simd(key: &[u8; 32], counter: u32, nonce: &[u8; 12], data: &mut [u8])
+    ensures { length data.new ≡ length data.old }
+{
+    let len = data.len();
+    let mut offset: usize = 0;
+    let mut blk_ctr: u32 = counter;
+
+    'simd_chunks: while len - offset >= 512 {
+        xor_8_blocks(key, blk_ctr, nonce, data, offset);
+        offset += 512;
+        blk_ctr = blk_ctr.wrapping_add(8);
+    }
+
+    if offset < len {
+        apply_keystream(key, blk_ctr, nonce, &mut data[offset..len]);
+    }
+}

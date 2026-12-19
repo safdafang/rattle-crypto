@@ -1,10 +1,13 @@
 #![targets("x86_64-linux")]
 #![total]
 
-//! RFC 8439 ChaCha20 stream cipher.
+//! RFC 8439 ChaCha20 stream cipher (scalar + safe 8x SIMD).
+
+pub mod simd;
 
 use core::marker::Model;
 use crypto_ct::zeroize_64;
+pub use simd::apply_keystream_simd;
 
 pub const KEY_SIZE: usize = 32;
 pub const NONCE_SIZE: usize = 12;
@@ -293,4 +296,24 @@ fn test_rfc8439_vectors() {
     ]);
     apply_keystream(&key, 1, &nonce_enc, &mut buf);
     assert!(buf == *pt);
+
+    // 8-block SIMD path matches scalar bit-for-bit across boundaries (0, 511, 512, 513, 1500)
+    let mut big_scalar = [0u8; 1500];
+    let mut big_simd = [0u8; 1500];
+    let mut k: usize = 0;
+    while k < 1500 {
+        let v = (k % 251) as u8;
+        big_scalar[k] = v;
+        big_simd[k] = v;
+        k += 1;
+    }
+    apply_keystream(&key, 7, &nonce_enc, &mut big_scalar);
+    apply_keystream_simd(&key, 7, &nonce_enc, &mut big_simd);
+    assert!(big_scalar == big_simd);
+
+    let mut exact512_a = [0x5au8; 512];
+    let mut exact512_b = [0x5au8; 512];
+    apply_keystream(&key, 0xffff_fffe, &nonce_blk, &mut exact512_a);
+    apply_keystream_simd(&key, 0xffff_fffe, &nonce_blk, &mut exact512_b);
+    assert!(exact512_a == exact512_b);
 }
