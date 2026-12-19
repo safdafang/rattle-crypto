@@ -1,0 +1,68 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.crypto_ct.crate.needs use ct_eq-scan-preserved-goal, ct_select_u8-returns-goal
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_and-zero, bit_or-eq-zero_iff, bit_or-zero, bit_xor-eq-zero_iff,
+    bit_xor_self, zero-bit_or
+from native.Decide use dec_lt
+from native.List use elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths
+from std.List use List
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, with_elements, elements, lengths)
+
+elem_eq_get_or : (xs : List ℕ) (i v : ℕ) → get_elem? xs i ≡ some v → v ≡ get_or xs i 0
+elem_eq_get_or xs i v h = grind only (h, get_elem?-eq-get_or, get_elem?-eq-none)
+
+pub ct_select_u8-returns {𝓁} : ct_select_u8-returns-goal {𝓁}
+ct_select_u8-returns known =
+    let a = known.args.a in
+    let b = known.args.b in
+    let a_and : bit_and a 255 ≡ a =
+        bit_and-two-pow-sub-one 8 a ∙ omega only known.ranges.a in
+    let b_and : bit_and b 255 ≡ b =
+        bit_and-two-pow-sub-one 8 b ∙ omega only known.ranges.b in
+    elim known.if-choice.branch [
+      | inl w ↦
+          grind only (w.if-choice.is, w.mask-is, a_and, bit_and-zero b, bit_or-zero a)
+      | inr w ↦
+          grind only (w.if-choice.is, w.mask-is, b_and, bit_and-zero a, zero-bit_or b)
+    ]
+
+pub ct_eq-scan-preserved {𝓁} : ct_eq-scan-preserved-goal {𝓁}
+ct_eq-scan-preserved known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let idx = known.scan.i in
+    let av = known.element-a.value in
+    let bv = known.element-b.value in
+    let (i_le, zero_imp, eq_imp) = known.scan.invariant in
+    let av_eq : av ≡ get_or a idx 0 = elem_eq_get_or a idx av known.element-a.is in
+    let bv_eq : bv ≡ get_or b idx 0 = elem_eq_get_or b idx bv known.element-b.is in
+    ( omega only (known.scan-test.is, known.i.is)
+    , λ h0 k hk.
+        let both : (known.scan.diff ≡ 0) × (bit_xor av bv ≡ 0) =
+            (bit_or-eq-zero_iff known.scan.diff (bit_xor av bv)).0 (sym known.diff.is ∙ h0) in
+        let ab_eq : av ≡ bv = (bit_xor-eq-zero_iff av bv).0 both.1 in
+        let at_idx : get_or a idx 0 ≡ get_or b idx 0 = sym av_eq ∙ ab_eq ∙ bv_eq in
+        elim (dec_lt k idx) [
+          | yes lt ↦ zero_imp both.0 k lt
+          | no nlt ↦
+              let same : idx ≡ k = omega only (hk, known.i.is, nlt) in
+              subst (λ j. get_or a j 0 ≡ get_or b j 0) same at_idx
+        ]
+    , λ hall.
+        let prev0 : known.scan.diff ≡ 0 =
+            eq_imp (λ k hk. hall k (omega only (hk, known.i.is))) in
+        let at_idx : get_or a idx 0 ≡ get_or b idx 0 =
+            hall idx (omega only known.i.is) in
+        let ab_eq : av ≡ bv = av_eq ∙ at_idx ∙ sym bv_eq in
+        let xor0 : bit_xor av bv ≡ 0 =
+            subst (λ x. bit_xor av x ≡ 0) ab_eq (bit_xor_self av) in
+        known.diff.is ∙ (λ t. bit_or (prev0 t) (xor0 t)) ∙ zero-bit_or 0
+    )

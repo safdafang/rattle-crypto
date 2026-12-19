@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "crypto_ct",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "crypto_ct_test",
+    size = "small",
+    crate = ":crypto_ct",
+)

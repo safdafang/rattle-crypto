@@ -1,0 +1,25 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.crypto_ct.crate.given use ct_eq-given, zeroize-given
+from native.List use get_or, length
+from std.Path use ◌≡◌
+
+abbrev pub ct_eq {𝓁} : ct_eq-given {𝓁, _}
+ct_eq = record {
+  scan = λ now.
+      (now.i ≤ now.len)
+      × (now.diff ≡ 0 → (k : ℕ) → k < now.i → get_or now.args.a.now k 0 ≡ get_or now.args.b.now k 0)
+      × (((k : ℕ) → k < now.i → get_or now.args.a.now k 0 ≡ get_or now.args.b.now k 0) → now.diff ≡ 0);
+  scan-measure = λ now. now.len - now.i;
+}
+
+abbrev pub zeroize {𝓁} : zeroize-given {𝓁, _}
+zeroize = record {
+  wipe = λ now.
+      (length now.buf.old ≡ length now.args.buf.old)
+      × (now.i ≤ now.len)
+      × ((k : ℕ) → k < now.i → get_or now.buf.old k 0 ≡ 0);
+  wipe-measure = λ now. now.len - now.i;
+}

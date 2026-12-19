@@ -1,0 +1,107 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Constant-time comparisons, selection, and buffer zeroization.
+
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use true, false };
+
+/// Selects `a` when `choice` is true and `b` otherwise without branching on data.
+#[inline]
+pub fn ct_select_u8(choice: bool, a: u8, b: u8) -> u8
+    ensures { result ≡ specs.ct_select choice a b }
+{
+    let mask: u8 = if choice { 0xffu8 } else { 0x00u8 };
+    (a & mask) | (b & (!mask))
+}
+
+/// Constant-time equality over equal-length byte slices.
+/// Always inspects every byte when `a.len() == b.len()`.
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool
+    ensures eq_true { result ≡ true → specs.BytesEq a.now b.now }
+    ensures eq_false { specs.BytesEq a.now b.now → result ≡ true }
+{
+    let len = a.len();
+    if len != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    let mut i: usize = 0;
+    'scan: while i < len {
+        diff |= a[i] ^ b[i];
+        i += 1;
+    }
+    diff == 0
+}
+
+/// Constant-time equality for 16-byte authentication tags.
+pub fn ct_eq_16(a: &[u8; 16], b: &[u8; 16]) -> bool
+    ensures eq_true { result ≡ true → specs.BytesEq a.now b.now }
+    ensures eq_false { specs.BytesEq a.now b.now → result ≡ true }
+{
+    ct_eq(a.as_slice(), b.as_slice())
+}
+
+/// Constant-time equality for 32-byte digests and MACs.
+pub fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool
+    ensures eq_true { result ≡ true → specs.BytesEq a.now b.now }
+    ensures eq_false { specs.BytesEq a.now b.now → result ≡ true }
+{
+    ct_eq(a.as_slice(), b.as_slice())
+}
+
+/// Overwrites every byte of `buf` with zero.
+pub fn zeroize(buf: &mut [u8])
+    ensures len { length buf.new ≡ length buf.old }
+    ensures zeroed { specs.AllZero buf.new }
+{
+    let len = buf.len();
+    let mut i: usize = 0;
+    'wipe: while i < len {
+        buf[i] = 0;
+        i += 1;
+    }
+}
+
+/// Overwrites a 16-byte buffer with zero.
+pub fn zeroize_16(buf: &mut [u8; 16])
+    ensures zeroed { specs.AllZero buf.new }
+{
+    zeroize(buf.as_mut_slice());
+}
+
+/// Overwrites a 32-byte key or digest buffer with zero.
+pub fn zeroize_32(buf: &mut [u8; 32])
+    ensures zeroed { specs.AllZero buf.new }
+{
+    zeroize(buf.as_mut_slice());
+}
+
+/// Overwrites a 64-byte block buffer with zero.
+pub fn zeroize_64(buf: &mut [u8; 64])
+    ensures zeroed { specs.AllZero buf.new }
+{
+    zeroize(buf.as_mut_slice());
+}
+
+#[test]
+#[partial]
+fn test_ct_eq_and_select() {
+    let a = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    let b = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    let mut c = a;
+    c[15] = 0;
+    assert!(ct_eq_16(&a, &b));
+    assert!(!ct_eq_16(&a, &c));
+    assert!(!ct_eq(&a[0..15], &b));
+    assert!(ct_eq(&[], &[]));
+    assert!(ct_select_u8(true, 0xaa, 0x55) == 0xaa);
+    assert!(ct_select_u8(false, 0xaa, 0x55) == 0x55);
+
+    zeroize_16(&mut c);
+    let mut i: usize = 0;
+    while i < 16 {
+        assert!(c[i] == 0);
+        i += 1;
+    }
+}
