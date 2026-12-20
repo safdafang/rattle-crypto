@@ -1,0 +1,337 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Line-oriented differential test oracle exposing all rattle-crypto primitives over stdin/stdout.
+
+use std::io::{self, BufRead, Write};
+use std::string::String;
+use std::vec::Vec;
+
+use rattle_crypto::{
+    aead, blake3, chacha20, ed25519, hkdf, hmac, mlkem, poly1305, sha256, sha3, sha512, x25519,
+};
+
+#[partial]
+fn hex_val(b: u8) -> u8 {
+    if b >= b'0' && b <= b'9' {
+        b - b'0'
+    } else if b >= b'a' && b <= b'f' {
+        b - b'a' + 10
+    } else if b >= b'A' && b <= b'F' {
+        b - b'A' + 10
+    } else {
+        0
+    }
+}
+
+#[partial]
+fn decode_hex(s: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let len = s.len();
+    let mut i: usize = 0;
+    while i < len && len - i >= 2 {
+        let hi = hex_val(s[i]);
+        let lo = hex_val(s[i + 1]);
+        out.push((hi << 4) | lo);
+        i += 2;
+    }
+    out
+}
+
+#[partial]
+fn encode_hex(bytes: &[u8]) -> String {
+    let hex_chars = b"0123456789abcdef";
+    let mut out = String::new();
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        out.push(hex_chars[((b >> 4) & 0x0f) as usize] as char);
+        out.push(hex_chars[(b & 0x0f) as usize] as char);
+        i += 1;
+    }
+    out
+}
+
+#[partial]
+fn parse_usize(s: &[u8]) -> usize {
+    let mut acc: usize = 0;
+    let mut i: usize = 0;
+    while i < s.len() {
+        let b = s[i];
+        if b >= b'0' && b <= b'9' {
+            acc = acc.wrapping_mul(10).wrapping_add((b - b'0') as usize);
+        }
+        i += 1;
+    }
+    acc
+}
+
+#[partial]
+fn parse_u32(s: &[u8]) -> u32 {
+    let mut acc: u32 = 0;
+    let mut i: usize = 0;
+    while i < s.len() {
+        let b = s[i];
+        if b >= b'0' && b <= b'9' {
+            acc = acc.wrapping_mul(10).wrapping_add((b - b'0') as u32);
+        }
+        i += 1;
+    }
+    acc
+}
+
+#[partial]
+fn to_array_32(v: &[u8]) -> [u8; 32] {
+    let mut a = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32 && i < v.len() {
+        a[i] = v[i];
+        i += 1;
+    }
+    a
+}
+
+#[partial]
+fn to_array_16(v: &[u8]) -> [u8; 16] {
+    let mut a = [0u8; 16];
+    let mut i: usize = 0;
+    while i < 16 && i < v.len() {
+        a[i] = v[i];
+        i += 1;
+    }
+    a
+}
+
+#[partial]
+fn to_array_12(v: &[u8]) -> [u8; 12] {
+    let mut a = [0u8; 12];
+    let mut i: usize = 0;
+    while i < 12 && i < v.len() {
+        a[i] = v[i];
+        i += 1;
+    }
+    a
+}
+
+#[partial]
+fn split_fields(line: &[u8]) -> Vec<Vec<u8>> {
+    let len = line.len();
+    let mut trimmed_end = len;
+    while trimmed_end > 0 && trimmed_end <= len {
+        let last = line[trimmed_end - 1];
+        if last == b'\n' || last == b'\r' {
+            trimmed_end -= 1;
+        } else {
+            break;
+        }
+    }
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    let mut cur: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < trimmed_end && i < len {
+        if line[i] == b' ' {
+            parts.push(cur);
+            cur = Vec::new();
+        } else {
+            cur.push(line[i]);
+        }
+        i += 1;
+    }
+    parts.push(cur);
+    parts
+}
+
+#[partial]
+fn get_field<'a>(parts: &'a [Vec<u8>], idx: usize) -> &'a [u8] {
+    if idx < parts.len() {
+        parts[idx].as_slice()
+    } else {
+        &[]
+    }
+}
+
+#[partial]
+fn handle_mlkem_accum(iters: usize) -> [u8; 32] {
+    let s_h = sha3::Shake128::new();
+    let mut s = s_h.finalize_xof();
+    let mut o = sha3::Shake128::new();
+
+    let mut d = [0u8; 32];
+    let mut z = [0u8; 32];
+    let mut m = [0u8; 32];
+    let mut ek = [0u8; mlkem::EK_LEN];
+    let mut dk = [0u8; mlkem::DK_LEN];
+    let mut ct = [0u8; mlkem::CT_LEN];
+    let mut ss = [0u8; mlkem::SS_LEN];
+    let mut ct_bad = [0u8; mlkem::CT_LEN];
+
+    let mut i: usize = 0;
+    while i < iters {
+        s.read(d.as_mut_slice());
+        s.read(z.as_mut_slice());
+        mlkem::keygen_internal(&d, &z, &mut ek, &mut dk);
+        o.update(&ek);
+
+        s.read(m.as_mut_slice());
+        let ok = mlkem::encaps_internal(&ek, &m, &mut ct, &mut ss);
+        assert!(ok);
+        o.update(&ct);
+        o.update(&ss);
+
+        let ss_dec = mlkem::decaps_internal(&dk, &ct);
+        assert!(ss_dec == ss);
+
+        s.read(ct_bad.as_mut_slice());
+        let ss_rej = mlkem::decaps_internal(&dk, &ct_bad);
+        o.update(&ss_rej);
+        i += 1;
+    }
+
+    let mut out = [0u8; 32];
+    let mut r = o.finalize_xof();
+    r.read(out.as_mut_slice());
+    out
+}
+
+#[partial]
+#[unconfined]
+fn main() {
+    let stdin = io::stdin();
+    let mut reader = stdin.lock();
+    let stdout = io::stdout();
+    let mut writer = stdout.lock();
+
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = match reader.read_line(&mut line) {
+            Ok(v) => v,
+            Err(_) => break,
+        };
+        if n == 0 {
+            break;
+        }
+        let parts = split_fields(line.as_bytes());
+        let ps = parts.as_slice();
+        let cmd = get_field(ps, 0);
+        if cmd == b"quit" {
+            break;
+        } else if cmd == b"sha256" {
+            let msg = decode_hex(get_field(ps, 1));
+            let d = sha256::digest(msg.as_slice());
+            let _ = writeln!(writer, "{}", encode_hex(&d));
+        } else if cmd == b"sha512" {
+            let msg = decode_hex(get_field(ps, 1));
+            let d = sha512::digest(msg.as_slice());
+            let _ = writeln!(writer, "{}", encode_hex(&d));
+        } else if cmd == b"sha3_256" {
+            let msg = decode_hex(get_field(ps, 1));
+            let d = sha3::sha3_256(msg.as_slice());
+            let _ = writeln!(writer, "{}", encode_hex(&d));
+        } else if cmd == b"sha3_512" {
+            let msg = decode_hex(get_field(ps, 1));
+            let d = sha3::sha3_512(msg.as_slice());
+            let _ = writeln!(writer, "{}", encode_hex(&d));
+        } else if cmd == b"shake128" {
+            let out_len = parse_usize(get_field(ps, 1));
+            let msg = decode_hex(get_field(ps, 2));
+            let mut out = Vec::new();
+            let mut k: usize = 0;
+            while k < out_len {
+                out.push(0u8);
+                k += 1;
+            }
+            sha3::shake128(msg.as_slice(), out.as_mut_slice());
+            let _ = writeln!(writer, "{}", encode_hex(out.as_slice()));
+        } else if cmd == b"shake256" {
+            let out_len = parse_usize(get_field(ps, 1));
+            let msg = decode_hex(get_field(ps, 2));
+            let mut out = Vec::new();
+            let mut k: usize = 0;
+            while k < out_len {
+                out.push(0u8);
+                k += 1;
+            }
+            sha3::shake256(msg.as_slice(), out.as_mut_slice());
+            let _ = writeln!(writer, "{}", encode_hex(out.as_slice()));
+        } else if cmd == b"blake3_simd_eq" {
+            let msg = decode_hex(get_field(ps, 1));
+            let h_simd = blake3::hash(msg.as_slice());
+            let h_scalar = blake3::hash_scalar(msg.as_slice());
+            let _ = writeln!(writer, "{} {}", encode_hex(&h_simd), encode_hex(&h_scalar));
+        } else if cmd == b"hmac_sha256" {
+            let key = decode_hex(get_field(ps, 1));
+            let msg = decode_hex(get_field(ps, 2));
+            let t = hmac::mac(key.as_slice(), msg.as_slice());
+            let _ = writeln!(writer, "{}", encode_hex(&t));
+        } else if cmd == b"hkdf_sha256" {
+            let out_len = parse_usize(get_field(ps, 1));
+            let salt = decode_hex(get_field(ps, 2));
+            let ikm = decode_hex(get_field(ps, 3));
+            let info = decode_hex(get_field(ps, 4));
+            let mut out = Vec::new();
+            let mut k: usize = 0;
+            while k < out_len && k < 8160 {
+                out.push(0u8);
+                k += 1;
+            }
+            if out.len() <= 8160 {
+                hkdf::derive(salt.as_slice(), ikm.as_slice(), info.as_slice(), out.as_mut_slice());
+            }
+            let _ = writeln!(writer, "{}", encode_hex(out.as_slice()));
+        } else if cmd == b"chacha20" {
+            let key = to_array_32(decode_hex(get_field(ps, 1)).as_slice());
+            let counter = parse_u32(get_field(ps, 2));
+            let nonce = to_array_12(decode_hex(get_field(ps, 3)).as_slice());
+            let mut data = decode_hex(get_field(ps, 4));
+            chacha20::apply_keystream(&key, counter, &nonce, data.as_mut_slice());
+            let _ = writeln!(writer, "{}", encode_hex(data.as_slice()));
+        } else if cmd == b"chacha20_simd" {
+            let key = to_array_32(decode_hex(get_field(ps, 1)).as_slice());
+            let counter = parse_u32(get_field(ps, 2));
+            let nonce = to_array_12(decode_hex(get_field(ps, 3)).as_slice());
+            let mut data = decode_hex(get_field(ps, 4));
+            chacha20::apply_keystream_simd(&key, counter, &nonce, data.as_mut_slice());
+            let _ = writeln!(writer, "{}", encode_hex(data.as_slice()));
+        } else if cmd == b"poly1305" {
+            let key = to_array_32(decode_hex(get_field(ps, 1)).as_slice());
+            let msg = decode_hex(get_field(ps, 2));
+            let tag = poly1305::mac(&key, msg.as_slice());
+            let _ = writeln!(writer, "{}", encode_hex(&tag));
+        } else if cmd == b"aead_seal" {
+            let key = to_array_32(decode_hex(get_field(ps, 1)).as_slice());
+            let nonce = to_array_12(decode_hex(get_field(ps, 2)).as_slice());
+            let aad = decode_hex(get_field(ps, 3));
+            let mut buf = decode_hex(get_field(ps, 4));
+            let tag = aead::seal_in_place(&key, &nonce, aad.as_slice(), buf.as_mut_slice());
+            let _ = writeln!(writer, "{} {}", encode_hex(buf.as_slice()), encode_hex(&tag));
+        } else if cmd == b"aead_open" {
+            let key = to_array_32(decode_hex(get_field(ps, 1)).as_slice());
+            let nonce = to_array_12(decode_hex(get_field(ps, 2)).as_slice());
+            let aad = decode_hex(get_field(ps, 3));
+            let mut buf = decode_hex(get_field(ps, 4));
+            let tag = to_array_16(decode_hex(get_field(ps, 5)).as_slice());
+            let ok = aead::open_in_place(&key, &nonce, aad.as_slice(), buf.as_mut_slice(), &tag);
+            let flag: u8 = if ok { 1 } else { 0 };
+            let _ = writeln!(writer, "{} {}", flag, encode_hex(buf.as_slice()));
+        } else if cmd == b"x25519" {
+            let sk = to_array_32(decode_hex(get_field(ps, 1)).as_slice());
+            let pk = to_array_32(decode_hex(get_field(ps, 2)).as_slice());
+            let shared = x25519::x25519(&sk, &pk);
+            let _ = writeln!(writer, "{}", encode_hex(&shared));
+        } else if cmd == b"ed25519" {
+            let seed = to_array_32(decode_hex(get_field(ps, 1)).as_slice());
+            let msg = decode_hex(get_field(ps, 2));
+            let pk = ed25519::public_key(&seed);
+            let sig = ed25519::sign(&seed, msg.as_slice());
+            let ok = ed25519::verify_strict(&pk, msg.as_slice(), &sig);
+            let flag: u8 = if ok { 1 } else { 0 };
+            let _ = writeln!(writer, "{} {} {}", encode_hex(&pk), encode_hex(&sig), flag);
+        } else if cmd == b"mlkem_accum" {
+            let iters = parse_usize(get_field(ps, 1));
+            let out = handle_mlkem_accum(iters);
+            let _ = writeln!(writer, "{}", encode_hex(&out));
+        }
+        let _ = writer.flush();
+    }
+}
