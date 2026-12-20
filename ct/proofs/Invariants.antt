@@ -2,9 +2,21 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.crypto_ct.crate.given use ct_eq-given, ct_is_zero-given, zeroize-given
+from Rattle.crypto_ct.crate.given use
+    ct_eq-given, ct_is_zero-given, ct_select_32-given, zeroize-given
 from native.List use get_or, length
+from std.Bool use false, true
 from std.Path use ◌≡◌
+
+abbrev pub ct_select_32 {𝓁} : ct_select_32-given {𝓁, _}
+ct_select_32 = record {
+  select_loop = λ now.
+      (length now.out ≡ 32)
+      × (now.i ≤ 32)
+      × (now.args.choice ≡ true → (k : ℕ) → k < now.i → get_or now.out k 0 ≡ get_or now.args.a.now k 0)
+      × (now.args.choice ≡ false → (k : ℕ) → k < now.i → get_or now.out k 0 ≡ get_or now.args.b.now k 0);
+  select_loop-measure = λ now. 32 - now.i;
+}
 
 abbrev pub ct_eq {𝓁} : ct_eq-given {𝓁, _}
 ct_eq = record {
