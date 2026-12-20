@@ -1,0 +1,232 @@
+//! Safe 8-chunk (8 KiB) parallel SIMD BLAKE3 compression over `core::simd::u32x8` (AVX2 on x86-64).
+
+use core::simd::u32x8;
+
+const IV: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+const CHUNK_START: u32 = 1;
+const CHUNK_END: u32 = 2;
+
+#[inline]
+fn rotr_8x(x: u32x8, n: u32) -> u32x8
+    requires { (0 < n) × (n < 32) }
+{
+    (x >> u32x8::splat(n)) | (x << u32x8::splat(32 - n))
+}
+
+#[inline]
+fn g_8x(
+    mut a: u32x8,
+    mut b: u32x8,
+    mut c: u32x8,
+    mut d: u32x8,
+    mx: u32x8,
+    my: u32x8,
+) -> (u32x8, u32x8, u32x8, u32x8) {
+    a = a + b + mx;
+    d = rotr_8x(d ^ a, 16);
+    c = c + d;
+    b = rotr_8x(b ^ c, 12);
+    a = a + b + my;
+    d = rotr_8x(d ^ a, 8);
+    c = c + d;
+    b = rotr_8x(b ^ c, 7);
+    (a, b, c, d)
+}
+
+#[inline]
+fn round_8x(s: &mut [u32x8; 16], m: &[u32x8; 16]) {
+    let (a0, a4, a8, a12) = g_8x(s[0], s[4], s[8], s[12], m[0], m[1]);
+    let (a1, a5, a9, a13) = g_8x(s[1], s[5], s[9], s[13], m[2], m[3]);
+    let (a2, a6, a10, a14) = g_8x(s[2], s[6], s[10], s[14], m[4], m[5]);
+    let (a3, a7, a11, a15) = g_8x(s[3], s[7], s[11], s[15], m[6], m[7]);
+
+    let (b0, b5, b10, b15) = g_8x(a0, a5, a10, a15, m[8], m[9]);
+    let (b1, b6, b11, b12) = g_8x(a1, a6, a11, a12, m[10], m[11]);
+    let (b2, b7, b8, b13) = g_8x(a2, a7, a8, a13, m[12], m[13]);
+    let (b3, b4, b9, b14) = g_8x(a3, a4, a9, a14, m[14], m[15]);
+
+    s[0] = b0; s[1] = b1; s[2] = b2; s[3] = b3;
+    s[4] = b4; s[5] = b5; s[6] = b6; s[7] = b7;
+    s[8] = b8; s[9] = b9; s[10] = b10; s[11] = b11;
+    s[12] = b12; s[13] = b13; s[14] = b14; s[15] = b15;
+}
+
+#[inline]
+fn permute_8x(m: [u32x8; 16]) -> [u32x8; 16] {
+    [
+        m[2], m[6], m[3], m[10],
+        m[7], m[0], m[4], m[13],
+        m[1], m[11], m[12], m[5],
+        m[9], m[14], m[15], m[8],
+    ]
+}
+
+#[inline]
+fn load_le_u32(data: &[u8], off: usize) -> u32
+    requires { off + 4 ≤ length data.now }
+{
+    u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]])
+}
+
+#[inline]
+fn load_8_chunk_word(data: &[u8], base: usize, blk_off: usize, word_idx: usize) -> u32x8
+    requires {
+        (blk_off + 64 ≤ 1024)
+        × (word_idx < 16)
+        × (base + 8192 ≤ length data.now)
+    }
+{
+    let w_off = blk_off + word_idx * 4;
+    u32x8::from_array([
+        load_le_u32(data, base + w_off),
+        load_le_u32(data, base + 1024 + w_off),
+        load_le_u32(data, base + 2048 + w_off),
+        load_le_u32(data, base + 3072 + w_off),
+        load_le_u32(data, base + 4096 + w_off),
+        load_le_u32(data, base + 5120 + w_off),
+        load_le_u32(data, base + 6144 + w_off),
+        load_le_u32(data, base + 7168 + w_off),
+    ])
+}
+
+/// Computes the 8 chaining values for 8 consecutive 1024-byte chunks starting at `data[base..base + 8192]`
+/// in parallel using 256-bit `u32x8` vectors.
+pub fn hash_8_chunks(
+    data: &[u8],
+    base: usize,
+    key_words: &[u32; 8],
+    base_counter: u64,
+    flags: u32,
+) -> [[u32; 8]; 8]
+    requires { base + 8192 ≤ length data.now }
+{
+    let mut cv = [
+        u32x8::splat(key_words[0]),
+        u32x8::splat(key_words[1]),
+        u32x8::splat(key_words[2]),
+        u32x8::splat(key_words[3]),
+        u32x8::splat(key_words[4]),
+        u32x8::splat(key_words[5]),
+        u32x8::splat(key_words[6]),
+        u32x8::splat(key_words[7]),
+    ];
+
+    let c0 = base_counter;
+    let c1 = base_counter.wrapping_add(1);
+    let c2 = base_counter.wrapping_add(2);
+    let c3 = base_counter.wrapping_add(3);
+    let c4 = base_counter.wrapping_add(4);
+    let c5 = base_counter.wrapping_add(5);
+    let c6 = base_counter.wrapping_add(6);
+    let c7 = base_counter.wrapping_add(7);
+
+    let ctr_lo = u32x8::from_array([
+        (c0 & 0xffff_ffff) as u32,
+        (c1 & 0xffff_ffff) as u32,
+        (c2 & 0xffff_ffff) as u32,
+        (c3 & 0xffff_ffff) as u32,
+        (c4 & 0xffff_ffff) as u32,
+        (c5 & 0xffff_ffff) as u32,
+        (c6 & 0xffff_ffff) as u32,
+        (c7 & 0xffff_ffff) as u32,
+    ]);
+    let ctr_hi = u32x8::from_array([
+        ((c0 >> 32) & 0xffff_ffff) as u32,
+        ((c1 >> 32) & 0xffff_ffff) as u32,
+        ((c2 >> 32) & 0xffff_ffff) as u32,
+        ((c3 >> 32) & 0xffff_ffff) as u32,
+        ((c4 >> 32) & 0xffff_ffff) as u32,
+        ((c5 >> 32) & 0xffff_ffff) as u32,
+        ((c6 >> 32) & 0xffff_ffff) as u32,
+        ((c7 >> 32) & 0xffff_ffff) as u32,
+    ]);
+
+    let iv0 = u32x8::splat(IV[0]);
+    let iv1 = u32x8::splat(IV[1]);
+    let iv2 = u32x8::splat(IV[2]);
+    let iv3 = u32x8::splat(IV[3]);
+    let blen = u32x8::splat(64);
+
+    let mut blk: usize = 0;
+    'chunk_blocks: while blk < 16 {
+        let blk_off = blk * 64;
+        let mut m = [
+            load_8_chunk_word(data, base, blk_off, 0),
+            load_8_chunk_word(data, base, blk_off, 1),
+            load_8_chunk_word(data, base, blk_off, 2),
+            load_8_chunk_word(data, base, blk_off, 3),
+            load_8_chunk_word(data, base, blk_off, 4),
+            load_8_chunk_word(data, base, blk_off, 5),
+            load_8_chunk_word(data, base, blk_off, 6),
+            load_8_chunk_word(data, base, blk_off, 7),
+            load_8_chunk_word(data, base, blk_off, 8),
+            load_8_chunk_word(data, base, blk_off, 9),
+            load_8_chunk_word(data, base, blk_off, 10),
+            load_8_chunk_word(data, base, blk_off, 11),
+            load_8_chunk_word(data, base, blk_off, 12),
+            load_8_chunk_word(data, base, blk_off, 13),
+            load_8_chunk_word(data, base, blk_off, 14),
+            load_8_chunk_word(data, base, blk_off, 15),
+        ];
+
+        let bflags = flags
+            | (if blk == 0 { CHUNK_START } else { 0 })
+            | (if blk == 15 { CHUNK_END } else { 0 });
+
+        let mut s = [
+            cv[0], cv[1], cv[2], cv[3],
+            cv[4], cv[5], cv[6], cv[7],
+            iv0, iv1, iv2, iv3,
+            ctr_lo, ctr_hi, blen, u32x8::splat(bflags),
+        ];
+
+        round_8x(&mut s, &m);
+        m = permute_8x(m);
+        round_8x(&mut s, &m);
+        m = permute_8x(m);
+        round_8x(&mut s, &m);
+        m = permute_8x(m);
+        round_8x(&mut s, &m);
+        m = permute_8x(m);
+        round_8x(&mut s, &m);
+        m = permute_8x(m);
+        round_8x(&mut s, &m);
+        m = permute_8x(m);
+        round_8x(&mut s, &m);
+
+        cv[0] = s[0] ^ s[8];
+        cv[1] = s[1] ^ s[9];
+        cv[2] = s[2] ^ s[10];
+        cv[3] = s[3] ^ s[11];
+        cv[4] = s[4] ^ s[12];
+        cv[5] = s[5] ^ s[13];
+        cv[6] = s[6] ^ s[14];
+        cv[7] = s[7] ^ s[15];
+
+        blk += 1;
+    }
+
+    let w0 = cv[0].to_array();
+    let w1 = cv[1].to_array();
+    let w2 = cv[2].to_array();
+    let w3 = cv[3].to_array();
+    let w4 = cv[4].to_array();
+    let w5 = cv[5].to_array();
+    let w6 = cv[6].to_array();
+    let w7 = cv[7].to_array();
+
+    [
+        [w0[0], w1[0], w2[0], w3[0], w4[0], w5[0], w6[0], w7[0]],
+        [w0[1], w1[1], w2[1], w3[1], w4[1], w5[1], w6[1], w7[1]],
+        [w0[2], w1[2], w2[2], w3[2], w4[2], w5[2], w6[2], w7[2]],
+        [w0[3], w1[3], w2[3], w3[3], w4[3], w5[3], w6[3], w7[3]],
+        [w0[4], w1[4], w2[4], w3[4], w4[4], w5[4], w6[4], w7[4]],
+        [w0[5], w1[5], w2[5], w3[5], w4[5], w5[5], w6[5], w7[5]],
+        [w0[6], w1[6], w2[6], w3[6], w4[6], w5[6], w6[6], w7[6]],
+        [w0[7], w1[7], w2[7], w3[7], w4[7], w5[7], w6[7], w7[7]],
+    ]
+}

@@ -5,8 +5,8 @@ from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌≤◌
 from Rattle.crypto_blake3.crate.given use
     compress-given, impl-ChunkState-output-given, impl-ChunkState-update_chunk-given,
     impl-Hasher-add_chunk_cv-given, impl-Hasher-finalize_xof-given, impl-Hasher-update-given,
-    impl-Output-root_output_bytes-given, words_from_le_bytes_32-given,
-    words_from_le_bytes_64-given, words_to_le_bytes_64-given
+    impl-Hasher-update_scalar-given, impl-Output-root_output_bytes-given, simd-hash_8_chunks-given,
+    words_from_le_bytes_32-given, words_from_le_bytes_64-given, words_to_le_bytes_64-given
 from native.List use length
 from std.Path use ◌≡◌
 
@@ -85,8 +85,53 @@ impl-Hasher-add_chunk_cv = record {
   merge-measure = λ now. now.self.cv_stack_len;
 }
 
+abbrev pub simd-hash_8_chunks {𝓁} : simd-hash_8_chunks-given {𝓁, _}
+simd-hash_8_chunks = record {
+  chunk_blocks = λ now. (now.blk ≤ 16) × (length now.cv ≡ 8);
+  chunk_blocks-measure = λ now. 16 - now.blk;
+}
+
+abbrev pub impl-Hasher-update_scalar {𝓁} : impl-Hasher-update_scalar-given {𝓁, _}
+impl-Hasher-update_scalar = record {
+  feed_scalar = λ now.
+      (now.pos ≤ now.total)
+      × (now.self.old.chunk_state.buf_len ≤ 64)
+      × (now.self.old.chunk_state.blocks_compressed ≤ 16)
+      × (now.self.old.chunk_state.blocks_compressed * 64 + now.self.old.chunk_state.buf_len ≤ 1024)
+      × (now.self.old.cv_stack_len ≤ 64)
+      × (length now.self.old.cv_stack ≡ 64)
+      × (length now.self.old.key_words ≡ 8)
+      × (length now.self.old.chunk_state.buf ≡ 64)
+      × (length now.self.old.chunk_state.cv ≡ 8);
+  feed_scalar-measure = λ now. now.total - now.pos;
+}
+
 abbrev pub impl-Hasher-update {𝓁} : impl-Hasher-update-given {𝓁, _}
 impl-Hasher-update = record {
+  simd_8x = λ now.
+      (now.pos ≤ now.total)
+      × (now.self.old.chunk_state.buf_len ≤ 64)
+      × (now.self.old.chunk_state.blocks_compressed ≤ 16)
+      × (now.self.old.chunk_state.blocks_compressed * 64 + now.self.old.chunk_state.buf_len ≤ 1024)
+      × (now.self.old.cv_stack_len ≤ 64)
+      × (length now.self.old.cv_stack ≡ 64)
+      × (length now.self.old.key_words ≡ 8)
+      × (length now.self.old.chunk_state.buf ≡ 64)
+      × (length now.self.old.chunk_state.cv ≡ 8);
+  simd_8x-measure = λ now. now.total - now.pos;
+  push_cvs = λ now.
+      (now.c ≤ now.push_count)
+      × (now.push_count ≤ 8)
+      × (now.self.old.chunk_state.buf_len ≤ 64)
+      × (now.self.old.chunk_state.blocks_compressed ≤ 16)
+      × (now.self.old.chunk_state.blocks_compressed * 64 + now.self.old.chunk_state.buf_len ≤ 1024)
+      × (now.self.old.cv_stack_len ≤ 64)
+      × (length now.self.old.cv_stack ≡ 64)
+      × (length now.self.old.key_words ≡ 8)
+      × (length now.self.old.chunk_state.buf ≡ 64)
+      × (length now.self.old.chunk_state.cv ≡ 8)
+      × (length now.cvs ≡ 8);
+  push_cvs-measure = λ now. now.push_count - now.c;
   feed = λ now.
       (now.pos ≤ now.total)
       × (now.self.old.chunk_state.buf_len ≤ 64)

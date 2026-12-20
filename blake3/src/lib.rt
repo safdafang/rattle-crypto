@@ -3,7 +3,10 @@
 
 //! BLAKE3 cryptographic hash, keyed MAC, KDF, and extendable-output function (XOF).
 
+pub mod simd;
+
 use crypto_ct::{ct_eq_32, zeroize_64};
+use crate::simd::hash_8_chunks;
 
 pub const BLOCK_LEN: usize = 64;
 pub const CHUNK_LEN: usize = 1024;
@@ -410,7 +413,40 @@ impl Hasher {
         }
     }
 
-    /// Absorbs `data` into the BLAKE3 Merkle tree state.
+    /// Absorbs `data` into the BLAKE3 Merkle tree state using the scalar path.
+    pub fn update_scalar(&mut self, data: &[u8])
+        requires {
+            (self.old.chunk_state.buf_len ≤ 64)
+            × (self.old.chunk_state.blocks_compressed ≤ 16)
+            × (self.old.chunk_state.blocks_compressed * 64 + self.old.chunk_state.buf_len ≤ 1024)
+            × (self.old.cv_stack_len ≤ 64)
+        }
+        ensures {
+            (self.new.chunk_state.buf_len ≤ 64)
+            × (self.new.chunk_state.blocks_compressed ≤ 16)
+            × (self.new.chunk_state.blocks_compressed * 64 + self.new.chunk_state.buf_len ≤ 1024)
+            × (self.new.cv_stack_len ≤ 64)
+        }
+    {
+        let total = data.len();
+        let mut pos: usize = 0;
+        'feed_scalar: while pos < total {
+            if self.chunk_state.len() == CHUNK_LEN {
+                let cv = self.chunk_state.output().chaining_value();
+                let next_total = self.chunk_state.chunk_counter.wrapping_add(1);
+                self.add_chunk_cv(cv, next_total);
+                self.chunk_state = ChunkState::new(self.key_words, next_total, self.flags);
+            }
+            let want = CHUNK_LEN - self.chunk_state.len();
+            let rem = total - pos;
+            let take = if rem < want { rem } else { want };
+            self.chunk_state.update_chunk(data, pos, take);
+            pos += take;
+        }
+    }
+
+    /// Absorbs `data` into the BLAKE3 Merkle tree state, accelerating 8-chunk (8 KiB)
+    /// aligned batches with safe `u32x8` SIMD.
     pub fn update(&mut self, data: &[u8])
         requires {
             (self.old.chunk_state.buf_len ≤ 64)
@@ -427,6 +463,46 @@ impl Hasher {
     {
         let total = data.len();
         let mut pos: usize = 0;
+
+        // If a chunk is partially filled, finish or absorb into it first.
+        if self.chunk_state.len() > 0 && pos < total {
+            if self.chunk_state.len() == CHUNK_LEN {
+                let cv = self.chunk_state.output().chaining_value();
+                let next_total = self.chunk_state.chunk_counter.wrapping_add(1);
+                self.add_chunk_cv(cv, next_total);
+                self.chunk_state = ChunkState::new(self.key_words, next_total, self.flags);
+            } else {
+                let want = CHUNK_LEN - self.chunk_state.len();
+                let rem = total - pos;
+                let take = if rem < want { rem } else { want };
+                self.chunk_state.update_chunk(data, pos, take);
+                pos += take;
+                if self.chunk_state.len() == CHUNK_LEN && pos < total {
+                    let cv = self.chunk_state.output().chaining_value();
+                    let next_total = self.chunk_state.chunk_counter.wrapping_add(1);
+                    self.add_chunk_cv(cv, next_total);
+                    self.chunk_state = ChunkState::new(self.key_words, next_total, self.flags);
+                }
+            }
+        }
+
+        // Fast 8-chunk (8192-byte) parallel SIMD batches while at chunk boundary.
+        'simd_8x: while self.chunk_state.len() == 0 && total - pos >= 8192 {
+            let base_ctr = self.chunk_state.chunk_counter;
+            let cvs = hash_8_chunks(data, pos, &self.key_words, base_ctr, self.flags);
+            let push_count: usize = if total - pos > 8192 { 8 } else { 7 };
+            let mut c: usize = 0;
+            'push_cvs: while c < push_count {
+                let next_total = base_ctr.wrapping_add((c as u64) + 1);
+                self.add_chunk_cv(cvs[c], next_total);
+                c += 1;
+            }
+            let next_ctr = base_ctr.wrapping_add(push_count as u64);
+            self.chunk_state = ChunkState::new(self.key_words, next_ctr, self.flags);
+            pos += push_count * CHUNK_LEN;
+        }
+
+        // Finish remaining < 8 KiB tail with scalar chunking.
         'feed: while pos < total {
             if self.chunk_state.len() == CHUNK_LEN {
                 let cv = self.chunk_state.output().chaining_value();
@@ -467,7 +543,14 @@ impl Hasher {
     }
 }
 
-/// Computes the 32-byte BLAKE3 hash of `data`.
+/// Computes the 32-byte BLAKE3 hash of `data` using the scalar reference path.
+pub fn hash_scalar(data: &[u8]) -> [u8; 32] {
+    let mut h = Hasher::new();
+    h.update_scalar(data);
+    h.finalize()
+}
+
+/// Computes the 32-byte BLAKE3 hash of `data` (using 8-chunk `u32x8` SIMD for inputs >= 8 KiB).
 pub fn hash(data: &[u8]) -> [u8; 32] {
     let mut h = Hasher::new();
     h.update(data);
@@ -609,4 +692,36 @@ fn test_blake3_official_vectors() {
         0x33, 0x8d, 0xdf, 0xe0, 0x85, 0xb8, 0xcc, 0x86,
         0x9c, 0xa9, 0x8b, 0x20, 0x6c, 0x08, 0x24, 0x3a,
     ]);
+}
+
+#[test]
+#[partial]
+fn test_blake3_simd_8x_matches_scalar() {
+    let mut buf = [0u8; 20000];
+    let mut i: usize = 0;
+    while i < 20000 {
+        buf[i] = (i % 251) as u8;
+        i += 1;
+    }
+
+    // Exact 8 KiB, 8 KiB + 1, 16 KiB, and 20000 bytes
+    assert!(hash(&buf[0..8192]) == hash_scalar(&buf[0..8192]));
+    assert!(hash(&buf[0..8193]) == hash_scalar(&buf[0..8193]));
+    assert!(hash(&buf[0..16384]) == hash_scalar(&buf[0..16384]));
+    assert!(hash(&buf[0..20000]) == hash_scalar(&buf[0..20000]));
+
+    // Streaming unaligned head + 8-way SIMD body + tail
+    let mut h_simd = Hasher::new();
+    h_simd.update(&buf[0..333]);
+    h_simd.update(&buf[333..18000]);
+    h_simd.update(&buf[18000..20000]);
+    assert!(h_simd.finalize() == hash_scalar(&buf[0..20000]));
+
+    // Keyed SIMD matches scalar
+    let key = *b"whats the Elvish word for friend";
+    let mut hk_simd = Hasher::new_keyed(&key);
+    hk_simd.update(&buf[0..16385]);
+    let mut hk_scalar = Hasher::new_keyed(&key);
+    hk_scalar.update_scalar(&buf[0..16385]);
+    assert!(hk_simd.finalize() == hk_scalar.finalize());
 }
