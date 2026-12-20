@@ -9,6 +9,7 @@ rattle_library(
         "//ct:crypto_ct",
         "//sha256:crypto_sha256",
         "//sha512:crypto_sha512",
+        "//sha3:crypto_sha3",
         "//blake3:crypto_blake3",
         "//hmac:crypto_hmac",
         "//hkdf:crypto_hkdf",
@@ -17,6 +18,7 @@ rattle_library(
         "//aead:crypto_aead",
         "//x25519:crypto_x25519",
         "//ed25519:crypto_ed25519",
+        "//mlkem:crypto_mlkem",
     ],
 )
 

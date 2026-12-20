@@ -1,7 +1,7 @@
 #![targets("x86_64-linux")]
 #![total]
 
-//! Formally verified cryptography suite for Rattle.
+//! Formally verified classical and post-quantum cryptography suite for Rattle.
 
 pub use crypto_aead as aead;
 pub use crypto_blake3 as blake3;
@@ -10,15 +10,17 @@ pub use crypto_ct as ct;
 pub use crypto_ed25519 as ed25519;
 pub use crypto_hkdf as hkdf;
 pub use crypto_hmac as hmac;
+pub use crypto_mlkem as mlkem;
 pub use crypto_poly1305 as poly1305;
 pub use crypto_sha256 as sha256;
+pub use crypto_sha3 as sha3;
 pub use crypto_sha512 as sha512;
 pub use crypto_x25519 as x25519;
 
 #[test]
 #[partial]
 fn test_end_to_end_authenticated_channel() {
-    // Ephemeral X25519 key agreement between Alice and Bob
+    // Ephemeral classical X25519 key agreement between Alice and Bob
     let alice_sk = blake3::derive_key(b"rattle-crypto test alice x25519", b"seed-a");
     let bob_sk = blake3::derive_key(b"rattle-crypto test bob x25519", b"seed-b");
     let alice_pk = x25519::public_key(&alice_sk);
@@ -28,23 +30,50 @@ fn test_end_to_end_authenticated_channel() {
     let (ok_bob, shared_bob) = x25519::diffie_hellman(&bob_sk, &alice_pk);
     assert!(ok_alice && ok_bob && ct::ct_eq_32(&shared_alice, &shared_bob));
 
+    // Post-quantum ML-KEM-768 key encapsulation between Alice and Bob
+    let d_seed = sha3::sha3_256(b"alice-mlkem-d");
+    let z_seed = sha3::sha3_256(b"alice-mlkem-z");
+    let m_seed = sha3::sha3_256(b"bob-mlkem-m");
+    let mut ek = [0u8; mlkem::EK_LEN];
+    let mut dk = [0u8; mlkem::DK_LEN];
+    mlkem::keygen_internal(&d_seed, &z_seed, &mut ek, &mut dk);
+
+    let mut kem_ct = [0u8; mlkem::CT_LEN];
+    let mut kem_ss_bob = [0u8; mlkem::SS_LEN];
+    assert!(mlkem::encaps_internal(&ek, &m_seed, &mut kem_ct, &mut kem_ss_bob));
+    let kem_ss_alice = mlkem::decaps_internal(&dk, &kem_ct);
+    assert!(ct::ct_eq_32(&kem_ss_alice, &kem_ss_bob));
+
     // Ed25519 identity signature over the handshake transcript
     let id_seed = sha256::digest(b"alice-ed25519-identity");
     let id_pk = ed25519::public_key(&id_seed);
-    let mut transcript = [0u8; 64];
+    let mut transcript = [0u8; 96];
     let mut i: usize = 0;
     while i < 32 {
         transcript[i] = alice_pk[i];
         transcript[32 + i] = bob_pk[i];
         i += 1;
     }
+    let ek_hash = sha3::sha3_256(&ek);
+    i = 0;
+    while i < 32 {
+        transcript[64 + i] = ek_hash[i];
+        i += 1;
+    }
     let transcript_sig = ed25519::sign(&id_seed, &transcript);
     assert!(ed25519::verify_strict(&id_pk, &transcript, &transcript_sig));
 
-    // Derive AEAD key and nonce from the shared secret via HKDF-SHA256
+    // Combine classical + PQ shared secrets via HKDF-SHA256
+    let mut hybrid_ikm = [0u8; 64];
+    i = 0;
+    while i < 32 {
+        hybrid_ikm[i] = shared_alice[i];
+        hybrid_ikm[32 + i] = kem_ss_alice[i];
+        i += 1;
+    }
     let transcript_hash = blake3::hash(&transcript);
     let mut derived = [0u8; 44];
-    hkdf::derive(&transcript_hash, &shared_alice, b"channel-v1", &mut derived);
+    hkdf::derive(&transcript_hash, &hybrid_ikm, b"hybrid-channel-v1", &mut derived);
 
     let mut key = [0u8; 32];
     let mut nonce = [0u8; 12];
@@ -60,7 +89,7 @@ fn test_end_to_end_authenticated_channel() {
     }
 
     // Seal and open an authenticated message
-    let plaintext = b"end-to-end verified x25519 + ed25519 + hkdf + chacha20-poly1305";
+    let plaintext = b"hybrid x25519 + ml-kem-768 + ed25519 + hkdf + chacha20-poly1305";
     let mut buf = [0u8; 63];
     let mut m: usize = 0;
     while m < 63 {
@@ -74,5 +103,6 @@ fn test_end_to_end_authenticated_channel() {
     assert!(buf == *plaintext);
 
     ct::zeroize_32(&mut key);
+    ct::zeroize(&mut hybrid_ikm);
     ct::zeroize(&mut derived);
 }
