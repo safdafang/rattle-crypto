@@ -1,0 +1,82 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.crypto_sha3.crate.given use
+    impl-Sponge-absorb-given, impl-Sponge-squeeze-given, keccak_f1600-given, write_lanes-given,
+    xor_lanes-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub keccak_f1600 {𝓁} : keccak_f1600-given {𝓁, _}
+keccak_f1600 = record {
+  keccak_rounds = λ now. (now.round ≤ 24) × (length now.s.old ≡ 25);
+  keccak_rounds-measure = λ now. 24 - now.round;
+  chi_rows = λ now. (now.row ≤ 25) × (now.row % 5 ≡ 0) × (length now.s.old ≡ 25);
+  chi_rows-measure = λ now. 25 - now.row;
+}
+
+abbrev pub xor_lanes {𝓁} : xor_lanes-given {𝓁, _}
+xor_lanes = record {
+  xor_blk = λ now. (now.i ≤ now.args.rate_lanes) × (length now.state.old ≡ 25);
+  xor_blk-measure = λ now. now.args.rate_lanes - now.i;
+}
+
+abbrev pub write_lanes {𝓁} : write_lanes-given {𝓁, _}
+write_lanes = record {
+  wr_blk = λ now. (now.i ≤ now.args.rate_lanes) × (length now.out.old ≡ length now.args.out.old);
+  wr_blk-measure = λ now. now.args.rate_lanes - now.i;
+}
+
+abbrev pub impl-Sponge-absorb {𝓁} : impl-Sponge-absorb-given {𝓁, _}
+impl-Sponge-absorb = record {
+  abs_head = λ now.
+      (now.j ≤ now.take)
+      × (now.self.old.pos + now.take ≤ now.rate)
+      × (now.off + now.take ≤ now.total)
+      × (now.self.old.rate ≡ now.args.self.old.rate)
+      × (length now.self.old.state ≡ 25);
+  abs_head-measure = λ now. now.take - now.j;
+  abs_full = λ now.
+      (now.off ≤ now.total)
+      × (now.self.old.pos < now.rate)
+      × (now.off < now.total → now.self.old.pos ≡ 0)
+      × (now.self.old.rate ≡ now.args.self.old.rate)
+      × (length now.self.old.state ≡ 25);
+  abs_full-measure = λ now. now.total - now.off;
+  abs_tail = λ now.
+      (now.k ≤ now.rem)
+      × (now.self.old.pos + now.rem < now.rate)
+      × (now.off + now.rem ≡ now.total)
+      × (now.self.old.rate ≡ now.args.self.old.rate)
+      × (length now.self.old.state ≡ 25);
+  abs_tail-measure = λ now. now.rem - now.k;
+}
+
+abbrev pub impl-Sponge-squeeze {𝓁} : impl-Sponge-squeeze-given {𝓁, _}
+impl-Sponge-squeeze = record {
+  sq_head = λ now.
+      (now.j ≤ now.take)
+      × (now.self.old.pos + now.take ≤ now.rate)
+      × (now.off + now.take ≤ now.total)
+      × (now.self.old.rate ≡ now.args.self.old.rate)
+      × (length now.self.old.state ≡ 25)
+      × (length now.out.old ≡ length now.args.out.old);
+  sq_head-measure = λ now. now.take - now.j;
+  sq_full = λ now.
+      (now.off ≤ now.total)
+      × (now.self.old.pos ≤ now.rate)
+      × (now.off < now.total → now.self.old.pos ≡ 0)
+      × (now.self.old.rate ≡ now.args.self.old.rate)
+      × (length now.self.old.state ≡ 25)
+      × (length now.out.old ≡ length now.args.out.old);
+  sq_full-measure = λ now. now.total - now.off;
+  sq_tail = λ now.
+      (now.k ≤ now.rem)
+      × (now.self.old.pos + now.rem < now.rate)
+      × (now.off + now.rem ≡ now.total)
+      × (now.self.old.rate ≡ now.args.self.old.rate)
+      × (length now.self.old.state ≡ 25)
+      × (length now.out.old ≡ length now.args.out.old);
+  sq_tail-measure = λ now. now.rem - now.k;
+}

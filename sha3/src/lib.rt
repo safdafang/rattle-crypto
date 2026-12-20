@@ -1,0 +1,597 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! FIPS 202 SHA-3 digests (SHA3-256, SHA3-512) and SHAKE extendable-output functions
+//! (SHAKE128, SHAKE256) built on the Keccak-f[1600] sponge permutation.
+
+pub const SHA3_256_RATE: usize = 136;
+pub const SHA3_512_RATE: usize = 72;
+pub const SHAKE128_RATE: usize = 168;
+pub const SHAKE256_RATE: usize = 136;
+
+const DOMAIN_SHA3: u8 = 0x06;
+const DOMAIN_SHAKE: u8 = 0x1f;
+
+const RC: [u64; 24] = [
+    0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
+    0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
+    0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
+    0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
+    0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
+    0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+];
+
+/// Applies the 24-round Keccak-f[1600] permutation in place.
+pub fn keccak_f1600(s: &mut [u64; 25]) {
+    let mut round: usize = 0;
+    'keccak_rounds: while round < 24 {
+        // Theta
+        let c0 = s[0] ^ s[5] ^ s[10] ^ s[15] ^ s[20];
+        let c1 = s[1] ^ s[6] ^ s[11] ^ s[16] ^ s[21];
+        let c2 = s[2] ^ s[7] ^ s[12] ^ s[17] ^ s[22];
+        let c3 = s[3] ^ s[8] ^ s[13] ^ s[18] ^ s[23];
+        let c4 = s[4] ^ s[9] ^ s[14] ^ s[19] ^ s[24];
+
+        let d0 = c4 ^ c1.rotate_left(1);
+        let d1 = c0 ^ c2.rotate_left(1);
+        let d2 = c1 ^ c3.rotate_left(1);
+        let d3 = c2 ^ c4.rotate_left(1);
+        let d4 = c3 ^ c0.rotate_left(1);
+
+        s[0] ^= d0; s[5] ^= d0; s[10] ^= d0; s[15] ^= d0; s[20] ^= d0;
+        s[1] ^= d1; s[6] ^= d1; s[11] ^= d1; s[16] ^= d1; s[21] ^= d1;
+        s[2] ^= d2; s[7] ^= d2; s[12] ^= d2; s[17] ^= d2; s[22] ^= d2;
+        s[3] ^= d3; s[8] ^= d3; s[13] ^= d3; s[18] ^= d3; s[23] ^= d3;
+        s[4] ^= d4; s[9] ^= d4; s[14] ^= d4; s[19] ^= d4; s[24] ^= d4;
+
+        // Rho and Pi
+        let mut cur = s[1];
+        let mut t: u64;
+        t = s[10]; s[10] = cur.rotate_left(1);  cur = t;
+        t = s[7];  s[7]  = cur.rotate_left(3);  cur = t;
+        t = s[11]; s[11] = cur.rotate_left(6);  cur = t;
+        t = s[17]; s[17] = cur.rotate_left(10); cur = t;
+        t = s[18]; s[18] = cur.rotate_left(15); cur = t;
+        t = s[3];  s[3]  = cur.rotate_left(21); cur = t;
+        t = s[5];  s[5]  = cur.rotate_left(28); cur = t;
+        t = s[16]; s[16] = cur.rotate_left(36); cur = t;
+        t = s[8];  s[8]  = cur.rotate_left(45); cur = t;
+        t = s[21]; s[21] = cur.rotate_left(55); cur = t;
+        t = s[24]; s[24] = cur.rotate_left(2);  cur = t;
+        t = s[4];  s[4]  = cur.rotate_left(14); cur = t;
+        t = s[15]; s[15] = cur.rotate_left(27); cur = t;
+        t = s[23]; s[23] = cur.rotate_left(41); cur = t;
+        t = s[19]; s[19] = cur.rotate_left(56); cur = t;
+        t = s[13]; s[13] = cur.rotate_left(8);  cur = t;
+        t = s[12]; s[12] = cur.rotate_left(25); cur = t;
+        t = s[2];  s[2]  = cur.rotate_left(43); cur = t;
+        t = s[20]; s[20] = cur.rotate_left(62); cur = t;
+        t = s[14]; s[14] = cur.rotate_left(18); cur = t;
+        t = s[22]; s[22] = cur.rotate_left(39); cur = t;
+        t = s[9];  s[9]  = cur.rotate_left(61); cur = t;
+        t = s[6];  s[6]  = cur.rotate_left(20); cur = t;
+        s[1] = cur.rotate_left(44);
+
+        // Chi
+        let mut row: usize = 0;
+        'chi_rows: while row < 25 {
+            let b0 = s[row];
+            let b1 = s[row + 1];
+            let b2 = s[row + 2];
+            let b3 = s[row + 3];
+            let b4 = s[row + 4];
+            s[row]     = b0 ^ ((!b1) & b2);
+            s[row + 1] = b1 ^ ((!b2) & b3);
+            s[row + 2] = b2 ^ ((!b3) & b4);
+            s[row + 3] = b3 ^ ((!b4) & b0);
+            s[row + 4] = b4 ^ ((!b0) & b1);
+            row += 5;
+        }
+
+        // Iota
+        s[0] ^= RC[round];
+        round += 1;
+    }
+}
+
+#[inline]
+fn xor_byte(state: &mut [u64; 25], idx: usize, byte: u8)
+    requires { idx < 200 }
+{
+    let lane = idx / 8;
+    let shift = ((idx % 8) * 8) as u32;
+    state[lane] ^= (byte as u64) << shift;
+}
+
+#[inline]
+fn read_byte(state: &[u64; 25], idx: usize) -> u8
+    requires { idx < 200 }
+{
+    let lane = idx / 8;
+    let shift = ((idx % 8) * 8) as u32;
+    ((state[lane] >> shift) & 0xff) as u8
+}
+
+#[inline]
+fn xor_lanes(state: &mut [u64; 25], data: &[u8], off: usize, rate_lanes: usize)
+    requires { (rate_lanes ≤ 21) × (off + rate_lanes * 8 ≤ length data.now) }
+{
+    let mut i: usize = 0;
+    'xor_blk: while i < rate_lanes {
+        let base = off + i * 8;
+        let w = u64::from_le_bytes([
+            data[base],
+            data[base + 1],
+            data[base + 2],
+            data[base + 3],
+            data[base + 4],
+            data[base + 5],
+            data[base + 6],
+            data[base + 7],
+        ]);
+        state[i] ^= w;
+        i += 1;
+    }
+}
+
+#[inline]
+fn write_lanes(state: &[u64; 25], out: &mut [u8], off: usize, rate_lanes: usize)
+    requires { (rate_lanes ≤ 21) × (off + rate_lanes * 8 ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    'wr_blk: while i < rate_lanes {
+        let b = state[i].to_le_bytes();
+        let base = off + i * 8;
+        out[base] = b[0];
+        out[base + 1] = b[1];
+        out[base + 2] = b[2];
+        out[base + 3] = b[3];
+        out[base + 4] = b[4];
+        out[base + 5] = b[5];
+        out[base + 6] = b[6];
+        out[base + 7] = b[7];
+        i += 1;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sponge {
+    state: [u64; 25],
+    pub rate: usize,
+    pub pos: usize,
+}
+
+impl Sponge {
+    fn new(rate: usize) -> Sponge
+        requires { (0 < rate) × (rate ≤ 168) × (rate % 8 ≡ 0) }
+        ensures { (result.rate ≡ rate) × (result.pos ≡ 0) }
+    {
+        Sponge {
+            state: [0u64; 25],
+            rate,
+            pos: 0,
+        }
+    }
+
+    fn normalize_absorb(&mut self, rate: usize)
+        requires { (0 < rate) × (rate ≤ 168) × (rate % 8 ≡ 0) }
+        ensures {
+            (self.new.rate ≡ rate)
+            × (self.new.pos < rate)
+        }
+    {
+        self.rate = rate;
+        if self.pos >= rate {
+            self.pos = 0;
+        }
+    }
+
+    fn normalize_squeeze(&mut self, rate: usize)
+        requires { (0 < rate) × (rate ≤ 168) × (rate % 8 ≡ 0) }
+        ensures {
+            (self.new.rate ≡ rate)
+            × (self.new.pos ≤ rate)
+        }
+    {
+        self.rate = rate;
+        if self.pos > rate {
+            self.pos = rate;
+        }
+    }
+
+    fn absorb(&mut self, data: &[u8])
+        requires {
+            (0 < self.old.rate)
+            × (self.old.rate ≤ 168)
+            × (self.old.rate % 8 ≡ 0)
+            × (self.old.pos < self.old.rate)
+        }
+        ensures {
+            (self.new.rate ≡ self.old.rate)
+            × (self.new.pos < self.new.rate)
+        }
+    {
+        let total = data.len();
+        let mut off: usize = 0;
+        let rate = self.rate;
+        let rate_lanes = rate / 8;
+
+        // Finish partial block if any
+        if self.pos > 0 {
+            let need = rate - self.pos;
+            let rem = total - off;
+            let take = if rem < need { rem } else { need };
+            let mut j: usize = 0;
+            'abs_head: while j < take {
+                xor_byte(&mut self.state, self.pos + j, data[off + j]);
+                j += 1;
+            }
+            self.pos += take;
+            off += take;
+            if self.pos == rate {
+                keccak_f1600(&mut self.state);
+                self.pos = 0;
+            }
+        }
+
+        // Fast lane-aligned full blocks
+        'abs_full: while total - off >= rate {
+            xor_lanes(&mut self.state, data, off, rate_lanes);
+            keccak_f1600(&mut self.state);
+            off += rate;
+        }
+
+        // Trailing partial block
+        let rem = total - off;
+        let mut k: usize = 0;
+        'abs_tail: while k < rem {
+            xor_byte(&mut self.state, self.pos + k, data[off + k]);
+            k += 1;
+        }
+        self.pos += rem;
+    }
+
+    fn pad_and_permute(&mut self, domain_sep: u8)
+        requires {
+            (0 < self.old.rate)
+            × (self.old.rate ≤ 168)
+            × (self.old.rate % 8 ≡ 0)
+            × (self.old.pos < self.old.rate)
+        }
+        ensures {
+            (self.new.rate ≡ self.old.rate)
+            × (self.new.pos ≡ 0)
+        }
+    {
+        xor_byte(&mut self.state, self.pos, domain_sep);
+        xor_byte(&mut self.state, self.rate - 1, 0x80);
+        keccak_f1600(&mut self.state);
+        self.pos = 0;
+    }
+
+    fn squeeze(&mut self, out: &mut [u8])
+        requires {
+            (0 < self.old.rate)
+            × (self.old.rate ≤ 168)
+            × (self.old.rate % 8 ≡ 0)
+            × (self.old.pos ≤ self.old.rate)
+        }
+        ensures {
+            (self.new.rate ≡ self.old.rate)
+            × (self.new.pos ≤ self.new.rate)
+            × (length out.new ≡ length out.old)
+        }
+    {
+        let total = out.len();
+        let mut off: usize = 0;
+        let rate = self.rate;
+        let rate_lanes = rate / 8;
+
+        if self.pos > 0 && self.pos < rate {
+            let avail = rate - self.pos;
+            let rem = total - off;
+            let take = if rem < avail { rem } else { avail };
+            let mut j: usize = 0;
+            'sq_head: while j < take {
+                out[off + j] = read_byte(&self.state, self.pos + j);
+                j += 1;
+            }
+            self.pos += take;
+            off += take;
+        }
+
+        if self.pos == rate && off < total {
+            keccak_f1600(&mut self.state);
+            self.pos = 0;
+        }
+
+        'sq_full: while total - off >= rate {
+            write_lanes(&self.state, out, off, rate_lanes);
+            off += rate;
+            if off < total {
+                keccak_f1600(&mut self.state);
+            } else {
+                self.pos = rate;
+            }
+        }
+
+        let rem = total - off;
+        if rem > 0 {
+            let mut k: usize = 0;
+            'sq_tail: while k < rem {
+                out[off + k] = read_byte(&self.state, self.pos + k);
+                k += 1;
+            }
+            self.pos += rem;
+        }
+    }
+}
+
+/// Streaming SHA3-256 hasher (FIPS 202).
+#[derive(Clone, Copy)]
+pub struct Sha3_256 {
+    sponge: Sponge,
+}
+
+impl Sha3_256 {
+    pub fn new() -> Sha3_256 {
+        Sha3_256 { sponge: Sponge::new(SHA3_256_RATE) }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.sponge.normalize_absorb(SHA3_256_RATE);
+        self.sponge.absorb(data);
+    }
+
+    pub fn finalize(&self) -> [u8; 32] {
+        let mut s = self.sponge;
+        s.normalize_absorb(SHA3_256_RATE);
+        s.pad_and_permute(DOMAIN_SHA3);
+        let mut out = [0u8; 32];
+        s.squeeze(out.as_mut_slice());
+        out
+    }
+}
+
+/// Streaming SHA3-512 hasher (FIPS 202).
+#[derive(Clone, Copy)]
+pub struct Sha3_512 {
+    sponge: Sponge,
+}
+
+impl Sha3_512 {
+    pub fn new() -> Sha3_512 {
+        Sha3_512 { sponge: Sponge::new(SHA3_512_RATE) }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.sponge.normalize_absorb(SHA3_512_RATE);
+        self.sponge.absorb(data);
+    }
+
+    pub fn finalize(&self) -> [u8; 64] {
+        let mut s = self.sponge;
+        s.normalize_absorb(SHA3_512_RATE);
+        s.pad_and_permute(DOMAIN_SHA3);
+        let mut out = [0u8; 64];
+        s.squeeze(out.as_mut_slice());
+        out
+    }
+}
+
+/// Streaming XOF reader produced by finalizing `Shake128`.
+#[derive(Clone, Copy)]
+pub struct Shake128Reader {
+    sponge: Sponge,
+}
+
+impl Shake128Reader {
+    pub fn read(&mut self, out: &mut [u8])
+        ensures { length out.new ≡ length out.old }
+    {
+        self.sponge.normalize_squeeze(SHAKE128_RATE);
+        self.sponge.squeeze(out);
+    }
+}
+
+/// Streaming SHAKE128 extendable-output function (FIPS 202).
+#[derive(Clone, Copy)]
+pub struct Shake128 {
+    sponge: Sponge,
+}
+
+impl Shake128 {
+    pub fn new() -> Shake128 {
+        Shake128 { sponge: Sponge::new(SHAKE128_RATE) }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.sponge.normalize_absorb(SHAKE128_RATE);
+        self.sponge.absorb(data);
+    }
+
+    pub fn finalize_xof(&self) -> Shake128Reader {
+        let mut s = self.sponge;
+        s.normalize_absorb(SHAKE128_RATE);
+        s.pad_and_permute(DOMAIN_SHAKE);
+        Shake128Reader { sponge: s }
+    }
+}
+
+/// Streaming XOF reader produced by finalizing `Shake256`.
+#[derive(Clone, Copy)]
+pub struct Shake256Reader {
+    sponge: Sponge,
+}
+
+impl Shake256Reader {
+    pub fn read(&mut self, out: &mut [u8])
+        ensures { length out.new ≡ length out.old }
+    {
+        self.sponge.normalize_squeeze(SHAKE256_RATE);
+        self.sponge.squeeze(out);
+    }
+}
+
+/// Streaming SHAKE256 extendable-output function (FIPS 202).
+#[derive(Clone, Copy)]
+pub struct Shake256 {
+    sponge: Sponge,
+}
+
+impl Shake256 {
+    pub fn new() -> Shake256 {
+        Shake256 { sponge: Sponge::new(SHAKE256_RATE) }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.sponge.normalize_absorb(SHAKE256_RATE);
+        self.sponge.absorb(data);
+    }
+
+    pub fn finalize_xof(&self) -> Shake256Reader {
+        let mut s = self.sponge;
+        s.normalize_absorb(SHAKE256_RATE);
+        s.pad_and_permute(DOMAIN_SHAKE);
+        Shake256Reader { sponge: s }
+    }
+}
+
+/// Computes the 32-byte SHA3-256 digest of `data`.
+pub fn sha3_256(data: &[u8]) -> [u8; 32] {
+    let mut h = Sha3_256::new();
+    h.update(data);
+    h.finalize()
+}
+
+/// Computes the 64-byte SHA3-512 digest of `data`.
+pub fn sha3_512(data: &[u8]) -> [u8; 64] {
+    let mut h = Sha3_512::new();
+    h.update(data);
+    h.finalize()
+}
+
+/// Computes SHAKE128 output of `data` into `out`.
+pub fn shake128(data: &[u8], out: &mut [u8])
+    ensures { length out.new ≡ length out.old }
+{
+    let mut h = Shake128::new();
+    h.update(data);
+    let mut r = h.finalize_xof();
+    r.read(out);
+}
+
+/// Computes SHAKE256 output of `data` into `out`.
+pub fn shake256(data: &[u8], out: &mut [u8])
+    ensures { length out.new ≡ length out.old }
+{
+    let mut h = Shake256::new();
+    h.update(data);
+    let mut r = h.finalize_xof();
+    r.read(out);
+}
+
+#[test]
+#[partial]
+fn test_sha3_and_shake_fips202() {
+    assert!(sha3_256(&[]) == [
+        0xa7, 0xff, 0xc6, 0xf8, 0xbf, 0x1e, 0xd7, 0x66, 0x51, 0xc1, 0x47, 0x56, 0xa0, 0x61, 0xd6, 0x62,
+        0xf5, 0x80, 0xff, 0x4d, 0xe4, 0x3b, 0x49, 0xfa, 0x82, 0xd8, 0x0a, 0x4b, 0x80, 0xf8, 0x43, 0x4a,
+    ]);
+    assert!(sha3_256(b"abc") == [
+        0x3a, 0x98, 0x5d, 0xa7, 0x4f, 0xe2, 0x25, 0xb2, 0x04, 0x5c, 0x17, 0x2d, 0x6b, 0xd3, 0x90, 0xbd,
+        0x85, 0x5f, 0x08, 0x6e, 0x3e, 0x9d, 0x52, 0x5b, 0x46, 0xbf, 0xe2, 0x45, 0x11, 0x43, 0x15, 0x32,
+    ]);
+
+    let mut msg200 = [0u8; 200];
+    let mut i: usize = 0;
+    while i < 200 {
+        msg200[i] = ((i * 17 + 3) & 0xff) as u8;
+        i += 1;
+    }
+
+    let expected_256_200: [u8; 32] = [
+        0x02, 0x1c, 0xeb, 0x1c, 0xb4, 0x27, 0xaa, 0x7d, 0xd7, 0x51, 0x34, 0x42, 0xeb, 0xde, 0xaf, 0x29,
+        0x4c, 0x3f, 0x6b, 0x3a, 0x63, 0x2f, 0x2a, 0x90, 0x97, 0xbb, 0x7d, 0xb3, 0x13, 0xf7, 0x56, 0x8f,
+    ];
+    assert!(sha3_256(&msg200) == expected_256_200);
+
+    // Streaming split across rate boundary (136)
+    let mut h256 = Sha3_256::new();
+    h256.update(&msg200[0..17]);
+    h256.update(&msg200[17..136]);
+    h256.update(&msg200[136..200]);
+    assert!(h256.finalize() == expected_256_200);
+
+    assert!(sha3_512(&[]) == [
+        0xa6, 0x9f, 0x73, 0xcc, 0xa2, 0x3a, 0x9a, 0xc5, 0xc8, 0xb5, 0x67, 0xdc, 0x18, 0x5a, 0x75, 0x6e,
+        0x97, 0xc9, 0x82, 0x16, 0x4f, 0xe2, 0x58, 0x59, 0xe0, 0xd1, 0xdc, 0xc1, 0x47, 0x5c, 0x80, 0xa6,
+        0x15, 0xb2, 0x12, 0x3a, 0xf1, 0xf5, 0xf9, 0x4c, 0x11, 0xe3, 0xe9, 0x40, 0x2c, 0x3a, 0xc5, 0x58,
+        0xf5, 0x00, 0x19, 0x9d, 0x95, 0xb6, 0xd3, 0xe3, 0x01, 0x75, 0x85, 0x86, 0x28, 0x1d, 0xcd, 0x26,
+    ]);
+    assert!(sha3_512(b"abc") == [
+        0xb7, 0x51, 0x85, 0x0b, 0x1a, 0x57, 0x16, 0x8a, 0x56, 0x93, 0xcd, 0x92, 0x4b, 0x6b, 0x09, 0x6e,
+        0x08, 0xf6, 0x21, 0x82, 0x74, 0x44, 0xf7, 0x0d, 0x88, 0x4f, 0x5d, 0x02, 0x40, 0xd2, 0x71, 0x2e,
+        0x10, 0xe1, 0x16, 0xe9, 0x19, 0x2a, 0xf3, 0xc9, 0x1a, 0x7e, 0xc5, 0x76, 0x47, 0xe3, 0x93, 0x40,
+        0x57, 0x34, 0x0b, 0x4c, 0xf4, 0x08, 0xd5, 0xa5, 0x65, 0x92, 0xf8, 0x27, 0x4e, 0xec, 0x53, 0xf0,
+    ]);
+    assert!(sha3_512(&msg200) == [
+        0xe7, 0x26, 0x21, 0x56, 0xf4, 0xd3, 0x1b, 0x46, 0x85, 0x54, 0x03, 0x89, 0x67, 0xfc, 0x9e, 0xd2,
+        0x8f, 0x5f, 0xb3, 0x27, 0xb9, 0x8f, 0x83, 0xf7, 0xbe, 0xfa, 0x2e, 0xbb, 0xbb, 0x4e, 0x7f, 0xcf,
+        0xfb, 0x6c, 0x4c, 0xdb, 0xb2, 0x3a, 0x73, 0x9d, 0xc7, 0xa9, 0xc9, 0xe0, 0x97, 0x0c, 0x8b, 0x55,
+        0xf5, 0x5a, 0x40, 0x86, 0xe8, 0x9f, 0x45, 0x58, 0xad, 0xf5, 0x96, 0x58, 0xde, 0xe4, 0x65, 0x67,
+    ]);
+
+    let mut sk128 = [0u8; 64];
+    shake128(&[], &mut sk128);
+    assert!(sk128 == [
+        0x7f, 0x9c, 0x2b, 0xa4, 0xe8, 0x8f, 0x82, 0x7d, 0x61, 0x60, 0x45, 0x50, 0x76, 0x05, 0x85, 0x3e,
+        0xd7, 0x3b, 0x80, 0x93, 0xf6, 0xef, 0xbc, 0x88, 0xeb, 0x1a, 0x6e, 0xac, 0xfa, 0x66, 0xef, 0x26,
+        0x3c, 0xb1, 0xee, 0xa9, 0x88, 0x00, 0x4b, 0x93, 0x10, 0x3c, 0xfb, 0x0a, 0xee, 0xfd, 0x2a, 0x68,
+        0x6e, 0x01, 0xfa, 0x4a, 0x58, 0xe8, 0xa3, 0x63, 0x9c, 0xa8, 0xa1, 0xe3, 0xf9, 0xae, 0x57, 0xe2,
+    ]);
+
+    // Multi-block SHAKE128 (> 168 bytes) + streaming multi-read equivalence
+    let mut sk128_200 = [0u8; 200];
+    shake128(b"abc", &mut sk128_200);
+    assert!(sk128_200[0..32] == [
+        0x58, 0x81, 0x09, 0x2d, 0xd8, 0x18, 0xbf, 0x5c, 0xf8, 0xa3, 0xdd, 0xb7, 0x93, 0xfb, 0xcb, 0xa7,
+        0x40, 0x97, 0xd5, 0xc5, 0x26, 0xa6, 0xd3, 0x5f, 0x97, 0xb8, 0x33, 0x51, 0x94, 0x0f, 0x2c, 0xc8,
+    ]);
+    assert!(sk128_200[168..200] == [
+        0x6a, 0xa0, 0x1b, 0x3f, 0x5a, 0xf0, 0x57, 0x80, 0x5f, 0x97, 0x3f, 0xf8, 0xec, 0xb8, 0xb2, 0x26,
+        0xac, 0x32, 0xad, 0xa6, 0xf0, 0x1c, 0x1f, 0xcd, 0x48, 0x18, 0xcb, 0x00, 0x6a, 0xa5, 0xb4, 0xcd,
+    ]);
+
+    let mut h128 = Shake128::new();
+    h128.update(b"a");
+    h128.update(b"bc");
+    let mut r128 = h128.finalize_xof();
+    let mut streamed = [0u8; 200];
+    r128.read(&mut streamed[0..3]);
+    r128.read(&mut streamed[3..168]);
+    r128.read(&mut streamed[168..171]);
+    r128.read(&mut streamed[171..200]);
+    assert!(streamed == sk128_200);
+
+    let mut sk256 = [0u8; 64];
+    shake256(&[], &mut sk256);
+    assert!(sk256 == [
+        0x46, 0xb9, 0xdd, 0x2b, 0x0b, 0xa8, 0x8d, 0x13, 0x23, 0x3b, 0x3f, 0xeb, 0x74, 0x3e, 0xeb, 0x24,
+        0x3f, 0xcd, 0x52, 0xea, 0x62, 0xb8, 0x1b, 0x82, 0xb5, 0x0c, 0x27, 0x64, 0x6e, 0xd5, 0x76, 0x2f,
+        0xd7, 0x5d, 0xc4, 0xdd, 0xd8, 0xc0, 0xf2, 0x00, 0xcb, 0x05, 0x01, 0x9d, 0x67, 0xb5, 0x92, 0xf6,
+        0xfc, 0x82, 0x1c, 0x49, 0x47, 0x9a, 0xb4, 0x86, 0x40, 0x29, 0x2e, 0xac, 0xb3, 0xb7, 0xc4, 0xbe,
+    ]);
+
+    let mut sk256_160 = [0u8; 160];
+    shake256(&msg200, &mut sk256_160);
+    assert!(sk256_160[0..32] == [
+        0x10, 0x93, 0x1d, 0xca, 0xd3, 0x43, 0x64, 0xf1, 0xdb, 0x3b, 0x2a, 0xd6, 0xc2, 0x8d, 0xfd, 0x80,
+        0xe1, 0x6f, 0x73, 0x85, 0x70, 0x7e, 0x4f, 0x82, 0x49, 0x53, 0x7b, 0xaa, 0xe0, 0x0d, 0x98, 0x38,
+    ]);
+    assert!(sk256_160[128..160] == [
+        0x1c, 0xfc, 0xa3, 0x3b, 0x22, 0x1d, 0x37, 0x20, 0xa8, 0x37, 0xe0, 0xb7, 0x05, 0xf1, 0xdd, 0xc5,
+        0x49, 0xc8, 0x55, 0x9a, 0xdf, 0x0b, 0x09, 0x24, 0x0e, 0x27, 0x69, 0xc6, 0xf3, 0xa0, 0x58, 0x73,
+    ]);
+}
