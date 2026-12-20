@@ -1,0 +1,107 @@
+//! Constant-time, division-free arithmetic in Z_3329 and FIPS 203 compression/decompression
+//! with algebraic equivalence proofs in AnTT.
+
+pub const Q: u16 = 3329;
+pub const Q32: u32 = 3329;
+
+/// Branchless canonical reduction `x mod 3329` for any `u32` using Barrett multiplication.
+#[inline]
+pub fn barrett_reduce(x: u32) -> u16
+    ensures { (result < 3329) × (result ≡ x % 3329) }
+{
+    let t: u64 = ((x as u64) * 1290167u64) >> 32;
+    let r: u32 = x - ((t as u32) * 3329u32);
+    let reduced = r.wrapping_sub(3329);
+    let borrow = reduced >> 31;
+    (r - (1 - borrow) * 3329) as u16
+}
+
+/// Branchless modular addition `(a + b) mod 3329` for canonical operands `< 3329`.
+#[inline]
+pub fn add_mod_q(a: u16, b: u16) -> u16
+    requires { (a < 3329) × (b < 3329) }
+    ensures { (result < 3329) × (result ≡ (a + b) % 3329) }
+{
+    let s: u32 = (a as u32) + (b as u32);
+    let reduced = s.wrapping_sub(3329);
+    let borrow = reduced >> 31;
+    (s - (1 - borrow) * 3329) as u16
+}
+
+/// Branchless modular subtraction `(a - b) mod 3329` for canonical operands `< 3329`.
+#[inline]
+pub fn sub_mod_q(a: u16, b: u16) -> u16
+    requires { (a < 3329) × (b < 3329) }
+    ensures { (result < 3329) × (result ≡ (a + 3329 - b) % 3329) }
+{
+    let s: u32 = (a as u32) + 3329 - (b as u32);
+    let reduced = s.wrapping_sub(3329);
+    let borrow = reduced >> 31;
+    (s - (1 - borrow) * 3329) as u16
+}
+
+/// Branchless modular multiplication `(a * b) mod 3329` for any `u16` operands.
+#[inline]
+pub fn mul_mod_q(a: u16, b: u16) -> u16
+    ensures { (result < 3329) × (result ≡ (a * b) % 3329) }
+{
+    let prod: u32 = (a as u32) * (b as u32);
+    barrett_reduce(prod)
+}
+
+/// Branchless FIPS 203 `Compress_1(x) = round(2 * x / q) mod 2`.
+#[inline]
+pub fn compress_1(x: u16) -> u16
+    requires { x < 3329 }
+    ensures { (result < 2) × (result ≡ ((x * 4 + 3329) / 6658) % 2) }
+{
+    let n: u64 = (x as u64) * 4 + 3329;
+    (((n * 10321340u64) >> 36) & 1) as u16
+}
+
+/// Branchless FIPS 203 `Compress_4(x) = round(16 * x / q) mod 16`.
+#[inline]
+pub fn compress_4(x: u16) -> u16
+    requires { x < 3329 }
+    ensures { (result < 16) × (result ≡ ((x * 32 + 3329) / 6658) % 16) }
+{
+    let n: u64 = (x as u64) * 32 + 3329;
+    (((n * 10321340u64) >> 36) & 15) as u16
+}
+
+/// Branchless FIPS 203 `Compress_10(x) = round(1024 * x / q) mod 1024`.
+#[inline]
+pub fn compress_10(x: u16) -> u16
+    requires { x < 3329 }
+    ensures { (result < 1024) × (result ≡ ((x * 2048 + 3329) / 6658) % 1024) }
+{
+    let n: u64 = (x as u64) * 2048 + 3329;
+    (((n * 10321340u64) >> 36) & 1023) as u16
+}
+
+/// FIPS 203 `Decompress_1(y) = round(q * y / 2)`.
+#[inline]
+pub fn decompress_1(y: u16) -> u16
+    requires { y < 2 }
+    ensures { (result < 3329) × (result ≡ (y * 3329 + 1) / 2) }
+{
+    (((y as u32) * 3329 + 1) >> 1) as u16
+}
+
+/// FIPS 203 `Decompress_4(y) = round(q * y / 16)`.
+#[inline]
+pub fn decompress_4(y: u16) -> u16
+    requires { y < 16 }
+    ensures { (result < 3329) × (result ≡ (y * 3329 + 8) / 16) }
+{
+    (((y as u32) * 3329 + 8) >> 4) as u16
+}
+
+/// FIPS 203 `Decompress_10(y) = round(q * y / 1024)`.
+#[inline]
+pub fn decompress_10(y: u16) -> u16
+    requires { y < 1024 }
+    ensures { (result < 3329) × (result ≡ (y * 3329 + 512) / 1024) }
+{
+    (((y as u32) * 3329 + 512) >> 10) as u16
+}

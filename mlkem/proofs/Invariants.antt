@@ -1,0 +1,203 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.crypto_mlkem.crate.given use
+    byte_decode_10_decompressed-given, byte_decode_12_checked-given,
+    byte_decode_4_decompressed-given, byte_encode_10_compressed-given, byte_encode_12-given,
+    byte_encode_4_compressed-given, decaps_internal-given, encaps_internal-given,
+    keygen_internal-given, kpke_decrypt-given, kpke_encrypt-given, kpke_keygen-given,
+    msg_to_poly-given, ntt-inv_ntt-given, ntt-multiply_ntts-given, ntt-ntt-given,
+    ntt-poly_add-given, ntt-poly_add_assign-given, ntt-poly_sub-given, poly_to_msg-given,
+    sample_ntt-given, sample_poly_cbd2-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub ntt-ntt {𝓁} : ntt-ntt-given {𝓁, _}
+ntt-ntt = record {
+  ntt_layer = λ now. (now.len ≤ 128) × (now.k ≤ 128) × (length now.f.old ≡ 256);
+  ntt_layer-measure = λ now. now.len;
+  ntt_block = λ now. (now.start ≤ 512) × (2 ≤ now.len) × (now.len ≤ 128) × (now.k ≤ 128) × (length now.f.old ≡ 256);
+  ntt_block-measure = λ now. 512 - now.start;
+  ntt_bf = λ now. (now.j ≤ now.start + now.len) × (now.start ≤ 256) × (now.len ≤ 128) × (length now.f.old ≡ 256);
+  ntt_bf-measure = λ now. now.start + now.len - now.j;
+}
+
+abbrev pub ntt-inv_ntt {𝓁} : ntt-inv_ntt-given {𝓁, _}
+ntt-inv_ntt = record {
+  intt_layer = λ now. (2 ≤ now.len) × (now.len ≤ 256) × (now.k ≤ 127) × (length now.f.old ≡ 256);
+  intt_layer-measure = λ now. 256 - now.len;
+  intt_block = λ now. (now.start ≤ 512) × (2 ≤ now.len) × (now.len ≤ 128) × (now.k ≤ 127) × (length now.f.old ≡ 256);
+  intt_block-measure = λ now. 512 - now.start;
+  intt_bf = λ now. (now.j ≤ now.start + now.len) × (now.start ≤ 256) × (now.len ≤ 128) × (length now.f.old ≡ 256);
+  intt_bf-measure = λ now. now.start + now.len - now.j;
+  intt_scale = λ now. (now.i ≤ 256) × (length now.f.old ≡ 256);
+  intt_scale-measure = λ now. 256 - now.i;
+}
+
+abbrev pub ntt-multiply_ntts {𝓁} : ntt-multiply_ntts-given {𝓁, _}
+ntt-multiply_ntts = record {
+  basemul = λ now. (now.i ≤ 128) × (length now.h ≡ 256);
+  basemul-measure = λ now. 128 - now.i;
+}
+
+abbrev pub ntt-poly_add {𝓁} : ntt-poly_add-given {𝓁, _}
+ntt-poly_add = record {
+  padd = λ now. (now.i ≤ 256) × (length now.out ≡ 256);
+  padd-measure = λ now. 256 - now.i;
+}
+
+abbrev pub ntt-poly_sub {𝓁} : ntt-poly_sub-given {𝓁, _}
+ntt-poly_sub = record {
+  psub = λ now. (now.i ≤ 256) × (length now.out ≡ 256);
+  psub-measure = λ now. 256 - now.i;
+}
+
+abbrev pub ntt-poly_add_assign {𝓁} : ntt-poly_add_assign-given {𝓁, _}
+ntt-poly_add_assign = record {
+  padd_assign = λ now. (now.i ≤ 256) × (length now.dst.old ≡ 256);
+  padd_assign-measure = λ now. 256 - now.i;
+}
+
+abbrev pub sample_ntt {𝓁} : sample_ntt-given {𝓁, _}
+sample_ntt = record {
+  sample_blocks = λ now.
+      (now.blocks ≤ 16)
+      × (now.j ≤ 256)
+      × (length now.a ≡ 256);
+  sample_blocks-measure = λ now. 16 - now.blocks;
+  sample_bytes = λ now.
+      (now.pos ≤ 168)
+      × (now.j ≤ 256)
+      × (length now.a ≡ 256)
+      × (length now.buf ≡ 168);
+  sample_bytes-measure = λ now. 168 - now.pos;
+}
+
+abbrev pub sample_poly_cbd2 {𝓁} : sample_poly_cbd2-given {𝓁, _}
+sample_poly_cbd2 = record {
+  cbd2 = λ now. (now.i ≤ 128) × (length now.f ≡ 256);
+  cbd2-measure = λ now. 128 - now.i;
+}
+
+abbrev pub byte_encode_12 {𝓁} : byte_encode_12-given {𝓁, _}
+byte_encode_12 = record {
+  enc12 = λ now. (now.i ≤ 128) × (length now.out.old ≡ length now.args.out.old);
+  enc12-measure = λ now. 128 - now.i;
+}
+
+abbrev pub byte_decode_12_checked {𝓁} : byte_decode_12_checked-given {𝓁, _}
+byte_decode_12_checked = record {
+  dec12 = λ now. (now.i ≤ 128) × (length now.out.old ≡ 256);
+  dec12-measure = λ now. 128 - now.i;
+}
+
+abbrev pub byte_encode_10_compressed {𝓁} : byte_encode_10_compressed-given {𝓁, _}
+byte_encode_10_compressed = record {
+  enc10 = λ now. (now.i ≤ 64) × (length now.out.old ≡ length now.args.out.old);
+  enc10-measure = λ now. 64 - now.i;
+}
+
+abbrev pub byte_decode_10_decompressed {𝓁} : byte_decode_10_decompressed-given {𝓁, _}
+byte_decode_10_decompressed = record {
+  dec10 = λ now. (now.i ≤ 64) × (length now.p ≡ 256);
+  dec10-measure = λ now. 64 - now.i;
+}
+
+abbrev pub byte_encode_4_compressed {𝓁} : byte_encode_4_compressed-given {𝓁, _}
+byte_encode_4_compressed = record {
+  enc4 = λ now. (now.i ≤ 128) × (length now.out.old ≡ length now.args.out.old);
+  enc4-measure = λ now. 128 - now.i;
+}
+
+abbrev pub byte_decode_4_decompressed {𝓁} : byte_decode_4_decompressed-given {𝓁, _}
+byte_decode_4_decompressed = record {
+  dec4 = λ now. (now.i ≤ 128) × (length now.p ≡ 256);
+  dec4-measure = λ now. 128 - now.i;
+}
+
+abbrev pub msg_to_poly {𝓁} : msg_to_poly-given {𝓁, _}
+msg_to_poly = record {
+  m2p = λ now. (now.i ≤ 32) × (length now.p ≡ 256);
+  m2p-measure = λ now. 32 - now.i;
+  m2p_bits = λ now. (now.bit ≤ 8) × (now.i < 32) × (length now.p ≡ 256);
+  m2p_bits-measure = λ now. 8 - now.bit;
+}
+
+abbrev pub poly_to_msg {𝓁} : poly_to_msg-given {𝓁, _}
+poly_to_msg = record {
+  p2m = λ now. (now.i ≤ 32) × (length now.m ≡ 32);
+  p2m-measure = λ now. 32 - now.i;
+  p2m_bits = λ now. (now.bit ≤ 8) × (now.i < 32) × (length now.m ≡ 32);
+  p2m_bits-measure = λ now. 8 - now.bit;
+}
+
+abbrev pub kpke_keygen {𝓁} : kpke_keygen-given {𝓁, _}
+kpke_keygen = record {
+  copy_d = λ now. (now.i ≤ 32) × (length now.g_in ≡ 33);
+  copy_d-measure = λ now. 32 - now.i;
+  split_g = λ now. (now.i ≤ 32) × (length now.rho ≡ 32) × (length now.sigma ≡ 32);
+  split_g-measure = λ now. 32 - now.i;
+  sample_se = λ now. (now.idx ≤ 3) × (length now.s_hat ≡ 3) × (length now.e_hat ≡ 3);
+  sample_se-measure = λ now. 3 - now.idx;
+  mat_row = λ now. (now.row ≤ 3) × (length now.ek_out.old ≡ 1184) × (length now.dk_pke_out.old ≡ 1152);
+  mat_row-measure = λ now. 3 - now.row;
+  mat_col = λ now. (now.col ≤ 3) × (now.row < 3) × (length now.acc ≡ 256);
+  mat_col-measure = λ now. 3 - now.col;
+  copy_rho = λ now. (now.i ≤ 32) × (length now.ek_out.old ≡ 1184);
+  copy_rho-measure = λ now. 32 - now.i;
+}
+
+abbrev pub kpke_encrypt {𝓁} : kpke_encrypt-given {𝓁, _}
+kpke_encrypt = record {
+  extract_rho = λ now. (now.i ≤ 32) × (length now.rho ≡ 32);
+  extract_rho-measure = λ now. 32 - now.i;
+  sample_ye = λ now. (now.idx ≤ 3) × (length now.y_hat ≡ 3) × (length now.e1 ≡ 3);
+  sample_ye-measure = λ now. 3 - now.idx;
+  enc_u = λ now. (now.row ≤ 3) × (length now.ct_out.old ≡ 1088);
+  enc_u-measure = λ now. 3 - now.row;
+  enc_u_col = λ now. (now.col ≤ 3) × (now.row < 3) × (length now.acc ≡ 256);
+  enc_u_col-measure = λ now. 3 - now.col;
+  enc_v_dot = λ now. (now.idx ≤ 3) × (length now.v_acc ≡ 256);
+  enc_v_dot-measure = λ now. 3 - now.idx;
+}
+
+abbrev pub kpke_decrypt {𝓁} : kpke_decrypt-given {𝓁, _}
+kpke_decrypt = record {
+  dec_u = λ now. (now.idx ≤ 3) × (length now.dot ≡ 256);
+  dec_u-measure = λ now. 3 - now.idx;
+}
+
+abbrev pub keygen_internal {𝓁} : keygen_internal-given {𝓁, _}
+keygen_internal = record {
+  pack_dk_pke = λ now. (now.i ≤ 1152) × (length now.dk_out.old ≡ 2400);
+  pack_dk_pke-measure = λ now. 1152 - now.i;
+  pack_ek = λ now. (now.i ≤ 1184) × (length now.dk_out.old ≡ 2400);
+  pack_ek-measure = λ now. 1184 - now.i;
+  pack_h = λ now. (now.i ≤ 32) × (length now.dk_out.old ≡ 2400);
+  pack_h-measure = λ now. 32 - now.i;
+  pack_z = λ now. (now.i ≤ 32) × (length now.dk_out.old ≡ 2400);
+  pack_z-measure = λ now. 32 - now.i;
+}
+
+abbrev pub encaps_internal {𝓁} : encaps_internal-given {𝓁, _}
+encaps_internal = record {
+  zero_ct = λ now. (now.i ≤ 1088) × (length now.ct_out.old ≡ 1088);
+  zero_ct-measure = λ now. 1088 - now.i;
+  zero_ss = λ now. (now.i ≤ 32) × (length now.ss_out.old ≡ 32);
+  zero_ss-measure = λ now. 32 - now.i;
+  pack_m_h = λ now. (now.i ≤ 32) × (length now.g_in ≡ 64);
+  pack_m_h-measure = λ now. 32 - now.i;
+  split_kr = λ now. (now.i ≤ 32) × (length now.ss_out.old ≡ 32) × (length now.r ≡ 32);
+  split_kr-measure = λ now. 32 - now.i;
+}
+
+abbrev pub decaps_internal {𝓁} : decaps_internal-given {𝓁, _}
+decaps_internal = record {
+  unpack_ek = λ now. (now.i ≤ 1184) × (length now.ek ≡ 1184);
+  unpack_ek-measure = λ now. 1184 - now.i;
+  pack_mp_h = λ now. (now.i ≤ 32) × (length now.g_in ≡ 64);
+  pack_mp_h-measure = λ now. 32 - now.i;
+  split_krp = λ now. (now.i ≤ 32) × (length now.k_prime ≡ 32) × (length now.r_prime ≡ 32);
+  split_krp-measure = λ now. 32 - now.i;
+}

@@ -1,0 +1,153 @@
+//! Number Theoretic Transform (NTT), inverse NTT, and degree-256 polynomial ring operations
+//! over R_q = Z_3329[X]/(X^256 + 1) per FIPS 203 Algorithms 9-12.
+
+use crate::field::{add_mod_q, barrett_reduce, mul_mod_q, sub_mod_q};
+
+pub type Poly = [u16; 256];
+
+const INV_128: u16 = 3303;
+
+const ZETAS: [u16; 128] = [
+       1, 1729, 2580, 3289, 2642,  630, 1897,  848, 1062, 1919,  193,  797, 2786, 3260,  569, 1746,
+     296, 2447, 1339, 1476, 3046,   56, 2240, 1333, 1426, 2094,  535, 2882, 2393, 2879, 1974,  821,
+     289,  331, 3253, 1756, 1197, 2304, 2277, 2055,  650, 1977, 2513,  632, 2865,   33, 1320, 1915,
+    2319, 1435,  807,  452, 1438, 2868, 1534, 2402, 2647, 2617, 1481,  648, 2474, 3110, 1227,  910,
+      17, 2761,  583, 2649, 1637,  723, 2288, 1100, 1409, 2662, 3281,  233,  756, 2156, 3015, 3050,
+    1703, 1651, 2789, 1789, 1847,  952, 1461, 2687,  939, 2308, 2437, 2388,  733, 2337,  268,  641,
+    1584, 2298, 2037, 3220,  375, 2549, 2090, 1645, 1063,  319, 2773,  757, 2099,  561, 2466, 2594,
+    2804, 1092,  403, 1026, 1143, 2150, 2775,  886, 1722, 1212, 1874, 1029, 2110, 2935,  885, 2154,
+];
+
+const GAMMAS: [u16; 128] = [
+      17, 3312, 2761,  568,  583, 2746, 2649,  680, 1637, 1692,  723, 2606, 2288, 1041, 1100, 2229,
+    1409, 1920, 2662,  667, 3281,   48,  233, 3096,  756, 2573, 2156, 1173, 3015,  314, 3050,  279,
+    1703, 1626, 1651, 1678, 2789,  540, 1789, 1540, 1847, 1482,  952, 2377, 1461, 1868, 2687,  642,
+     939, 2390, 2308, 1021, 2437,  892, 2388,  941,  733, 2596, 2337,  992,  268, 3061,  641, 2688,
+    1584, 1745, 2298, 1031, 2037, 1292, 3220,  109,  375, 2954, 2549,  780, 2090, 1239, 1645, 1684,
+    1063, 2266,  319, 3010, 2773,  556,  757, 2572, 2099, 1230,  561, 2768, 2466,  863, 2594,  735,
+    2804,  525, 1092, 2237,  403, 2926, 1026, 2303, 1143, 2186, 2150, 1179, 2775,  554,  886, 2443,
+    1722, 1607, 1212, 2117, 1874, 1455, 1029, 2300, 2110, 1219, 2935,  394,  885, 2444, 2154, 1175,
+];
+
+#[inline]
+fn poly_add_elem(a: u16, b: u16) -> u16 {
+    barrett_reduce((a as u32) + (b as u32))
+}
+
+#[inline]
+fn poly_sub_elem(a: u16, b: u16) -> u16 {
+    let ar = barrett_reduce(a as u32);
+    let br = barrett_reduce(b as u32);
+    sub_mod_q(ar, br)
+}
+
+/// Forward NTT in place (FIPS 203 Algorithm 9).
+pub fn ntt(f: &mut Poly) {
+    let mut k: usize = 1;
+    let mut len: usize = 128;
+    'ntt_layer: while len >= 2 {
+        let mut start: usize = 0;
+        'ntt_block: while start < 256 {
+            let zeta = if k < 128 { ZETAS[k] } else { 1 };
+            if k < 128 {
+                k += 1;
+            }
+            let mut j: usize = start;
+            'ntt_bf: while j < start + len && j + len < 256 {
+                let t = mul_mod_q(zeta, f[j + len]);
+                let fj = barrett_reduce(f[j] as u32);
+                f[j + len] = sub_mod_q(fj, t);
+                f[j] = add_mod_q(fj, t);
+                j += 1;
+            }
+            start += 2 * len;
+        }
+        len /= 2;
+    }
+}
+
+/// Inverse NTT in place (FIPS 203 Algorithm 10).
+pub fn inv_ntt(f: &mut Poly) {
+    let mut k: usize = 127;
+    let mut len: usize = 2;
+    'intt_layer: while len <= 128 {
+        let mut start: usize = 0;
+        'intt_block: while start < 256 {
+            let zeta = if k < 128 { ZETAS[k] } else { 1 };
+            if k > 0 {
+                k -= 1;
+            }
+            let mut j: usize = start;
+            'intt_bf: while j < start + len && j + len < 256 {
+                let t = barrett_reduce(f[j] as u32);
+                let fl = barrett_reduce(f[j + len] as u32);
+                f[j] = add_mod_q(t, fl);
+                let diff = sub_mod_q(fl, t);
+                f[j + len] = mul_mod_q(zeta, diff);
+                j += 1;
+            }
+            start += 2 * len;
+        }
+        len *= 2;
+    }
+    let mut i: usize = 0;
+    'intt_scale: while i < 256 {
+        f[i] = mul_mod_q(f[i], INV_128);
+        i += 1;
+    }
+}
+
+/// Pointwise multiplication in NTT domain (FIPS 203 Algorithms 11-12).
+pub fn multiply_ntts(f: &Poly, g: &Poly) -> Poly {
+    let mut h = [0u16; 256];
+    let mut i: usize = 0;
+    'basemul: while i < 128 {
+        let a0 = f[2 * i];
+        let a1 = f[2 * i + 1];
+        let b0 = g[2 * i];
+        let b1 = g[2 * i + 1];
+        let gamma = GAMMAS[i];
+
+        let p0 = mul_mod_q(a0, b0);
+        let p1 = mul_mod_q(mul_mod_q(a1, b1), gamma);
+        h[2 * i] = add_mod_q(p0, p1);
+
+        let q0 = mul_mod_q(a0, b1);
+        let q1 = mul_mod_q(a1, b0);
+        h[2 * i + 1] = add_mod_q(q0, q1);
+
+        i += 1;
+    }
+    h
+}
+
+/// Coefficient-wise addition `a + b mod q`.
+pub fn poly_add(a: &Poly, b: &Poly) -> Poly {
+    let mut out = [0u16; 256];
+    let mut i: usize = 0;
+    'padd: while i < 256 {
+        out[i] = poly_add_elem(a[i], b[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Coefficient-wise subtraction `a - b mod q`.
+pub fn poly_sub(a: &Poly, b: &Poly) -> Poly {
+    let mut out = [0u16; 256];
+    let mut i: usize = 0;
+    'psub: while i < 256 {
+        out[i] = poly_sub_elem(a[i], b[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Accumulates `dst += src mod q`.
+pub fn poly_add_assign(dst: &mut Poly, src: &Poly) {
+    let mut i: usize = 0;
+    'padd_assign: while i < 256 {
+        dst[i] = poly_add_elem(dst[i], src[i]);
+        i += 1;
+    }
+}

@@ -1,0 +1,558 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! FIPS 203 ML-KEM-768 post-quantum key encapsulation mechanism.
+//!
+//! All modular field operations in Z_3329 and compression/decompression maps are
+//! branchless, division-free, and formally proved exact in AnTT.
+
+pub mod field;
+pub mod ntt;
+
+use crypto_ct::{ct_eq, ct_select_32};
+use crypto_sha3::{sha3_256, sha3_512, Shake128, Shake256};
+
+use crate::field::{
+    barrett_reduce, compress_1, compress_10, compress_4, decompress_1, decompress_10,
+    decompress_4, sub_mod_q, Q,
+};
+use crate::ntt::{inv_ntt, multiply_ntts, ntt, poly_add, poly_add_assign, poly_sub, Poly};
+
+pub const K: usize = 3;
+pub const EK_LEN: usize = 1184;
+pub const DK_LEN: usize = 2400;
+pub const CT_LEN: usize = 1088;
+pub const SS_LEN: usize = 32;
+pub const SEED_LEN: usize = 64;
+
+fn sample_ntt(rho: &[u8; 32], col: u8, row: u8) -> Poly {
+    let mut xof = Shake128::new();
+    xof.update(rho);
+    let coords = [col, row];
+    xof.update(&coords);
+    let mut reader = xof.finalize_xof();
+
+    let mut a = [0u16; 256];
+    let mut j: usize = 0;
+    let mut blocks: usize = 0;
+    // 16 SHAKE128 blocks = 2688 bytes (1792 12-bit candidates); failure prob < 2^-1000.
+    'sample_blocks: while j < 256 && blocks < 16 {
+        let mut buf = [0u8; 168];
+        reader.read(buf.as_mut_slice());
+        let mut pos: usize = 0;
+        'sample_bytes: while pos + 3 <= 168 && j < 256 {
+            let b0 = buf[pos] as u16;
+            let b1 = buf[pos + 1] as u16;
+            let b2 = buf[pos + 2] as u16;
+            let d1 = b0 | ((b1 & 0x0f) << 8);
+            let d2 = (b1 >> 4) | (b2 << 4);
+            if d1 < Q {
+                a[j] = d1;
+                j += 1;
+            }
+            if d2 < Q && j < 256 {
+                a[j] = d2;
+                j += 1;
+            }
+            pos += 3;
+        }
+        blocks += 1;
+    }
+    a
+}
+
+fn prf_eta2(sigma: &[u8; 32], nonce: u8) -> [u8; 128] {
+    let mut h = Shake256::new();
+    h.update(sigma);
+    let n = [nonce];
+    h.update(&n);
+    let mut r = h.finalize_xof();
+    let mut out = [0u8; 128];
+    r.read(out.as_mut_slice());
+    out
+}
+
+fn sample_poly_cbd2(bytes: &[u8; 128]) -> Poly {
+    let mut f = [0u16; 256];
+    let mut i: usize = 0;
+    'cbd2: while i < 128 {
+        let b = bytes[i];
+        let x0 = ((b & 1) + ((b >> 1) & 1)) as u16;
+        let y0 = (((b >> 2) & 1) + ((b >> 3) & 1)) as u16;
+        f[2 * i] = sub_mod_q(x0, y0);
+
+        let x1 = (((b >> 4) & 1) + ((b >> 5) & 1)) as u16;
+        let y1 = (((b >> 6) & 1) + ((b >> 7) & 1)) as u16;
+        f[2 * i + 1] = sub_mod_q(x1, y1);
+        i += 1;
+    }
+    f
+}
+
+fn byte_encode_12(p: &Poly, out: &mut [u8], off: usize)
+    requires { off + 384 ≤ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    'enc12: while i < 128 {
+        let t0 = barrett_reduce(p[2 * i] as u32);
+        let t1 = barrett_reduce(p[2 * i + 1] as u32);
+        let base = off + i * 3;
+        out[base] = (t0 & 0xff) as u8;
+        out[base + 1] = (((t0 >> 8) & 0x0f) | ((t1 & 0x0f) << 4)) as u8;
+        out[base + 2] = ((t1 >> 4) & 0xff) as u8;
+        i += 1;
+    }
+}
+
+fn byte_decode_12_checked(src: &[u8], off: usize, out: &mut Poly) -> bool
+    requires { off + 384 ≤ length src.now }
+{
+    let mut ok = true;
+    let mut i: usize = 0;
+    'dec12: while i < 128 {
+        let base = off + i * 3;
+        let b0 = src[base] as u16;
+        let b1 = src[base + 1] as u16;
+        let b2 = src[base + 2] as u16;
+        let t0 = b0 | ((b1 & 0x0f) << 8);
+        let t1 = (b1 >> 4) | (b2 << 4);
+        if t0 >= Q || t1 >= Q {
+            ok = false;
+        }
+        out[2 * i] = barrett_reduce(t0 as u32);
+        out[2 * i + 1] = barrett_reduce(t1 as u32);
+        i += 1;
+    }
+    ok
+}
+
+fn byte_encode_10_compressed(p: &Poly, out: &mut [u8], off: usize)
+    requires { off + 320 ≤ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    'enc10: while i < 64 {
+        let t0 = compress_10(barrett_reduce(p[4 * i] as u32));
+        let t1 = compress_10(barrett_reduce(p[4 * i + 1] as u32));
+        let t2 = compress_10(barrett_reduce(p[4 * i + 2] as u32));
+        let t3 = compress_10(barrett_reduce(p[4 * i + 3] as u32));
+        let base = off + i * 5;
+        out[base] = (t0 & 0xff) as u8;
+        out[base + 1] = (((t0 >> 8) & 0x03) | ((t1 & 0x3f) << 2)) as u8;
+        out[base + 2] = (((t1 >> 6) & 0x0f) | ((t2 & 0x0f) << 4)) as u8;
+        out[base + 3] = (((t2 >> 4) & 0x3f) | ((t3 & 0x03) << 6)) as u8;
+        out[base + 4] = ((t3 >> 2) & 0xff) as u8;
+        i += 1;
+    }
+}
+
+fn byte_decode_10_decompressed(src: &[u8], off: usize) -> Poly
+    requires { off + 320 ≤ length src.now }
+{
+    let mut p = [0u16; 256];
+    let mut i: usize = 0;
+    'dec10: while i < 64 {
+        let base = off + i * 5;
+        let b0 = src[base] as u16;
+        let b1 = src[base + 1] as u16;
+        let b2 = src[base + 2] as u16;
+        let b3 = src[base + 3] as u16;
+        let b4 = src[base + 4] as u16;
+        let t0 = b0 | ((b1 & 0x03) << 8);
+        let t1 = (b1 >> 2) | ((b2 & 0x0f) << 6);
+        let t2 = (b2 >> 4) | ((b3 & 0x3f) << 4);
+        let t3 = (b3 >> 6) | (b4 << 2);
+        p[4 * i] = decompress_10(t0 & 0x3ff);
+        p[4 * i + 1] = decompress_10(t1 & 0x3ff);
+        p[4 * i + 2] = decompress_10(t2 & 0x3ff);
+        p[4 * i + 3] = decompress_10(t3 & 0x3ff);
+        i += 1;
+    }
+    p
+}
+
+fn byte_encode_4_compressed(p: &Poly, out: &mut [u8], off: usize)
+    requires { off + 128 ≤ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    'enc4: while i < 128 {
+        let t0 = compress_4(barrett_reduce(p[2 * i] as u32));
+        let t1 = compress_4(barrett_reduce(p[2 * i + 1] as u32));
+        out[off + i] = ((t0 & 0x0f) | ((t1 & 0x0f) << 4)) as u8;
+        i += 1;
+    }
+}
+
+fn byte_decode_4_decompressed(src: &[u8], off: usize) -> Poly
+    requires { off + 128 ≤ length src.now }
+{
+    let mut p = [0u16; 256];
+    let mut i: usize = 0;
+    'dec4: while i < 128 {
+        let b = src[off + i] as u16;
+        p[2 * i] = decompress_4(b & 0x0f);
+        p[2 * i + 1] = decompress_4((b >> 4) & 0x0f);
+        i += 1;
+    }
+    p
+}
+
+fn msg_to_poly(m: &[u8; 32]) -> Poly {
+    let mut p = [0u16; 256];
+    let mut i: usize = 0;
+    'm2p: while i < 32 {
+        let b = m[i];
+        let mut bit: usize = 0;
+        'm2p_bits: while bit < 8 {
+            p[i * 8 + bit] = decompress_1(((b >> (bit as u32)) & 1) as u16);
+            bit += 1;
+        }
+        i += 1;
+    }
+    p
+}
+
+fn poly_to_msg(p: &Poly) -> [u8; 32] {
+    let mut m = [0u8; 32];
+    let mut i: usize = 0;
+    'p2m: while i < 32 {
+        let mut byte: u8 = 0;
+        let mut bit: usize = 0;
+        'p2m_bits: while bit < 8 {
+            let b = compress_1(barrett_reduce(p[i * 8 + bit] as u32)) as u8;
+            byte |= b << (bit as u32);
+            bit += 1;
+        }
+        m[i] = byte;
+        i += 1;
+    }
+    m
+}
+
+/// Validates an ML-KEM-768 encapsulation key per FIPS 203 Section 7.2 (modulus check).
+pub fn validate_ek(ek: &[u8; EK_LEN]) -> bool {
+    let mut tmp = [0u16; 256];
+    let ok0 = byte_decode_12_checked(ek, 0, &mut tmp);
+    let ok1 = byte_decode_12_checked(ek, 384, &mut tmp);
+    let ok2 = byte_decode_12_checked(ek, 768, &mut tmp);
+    ok0 && ok1 && ok2
+}
+
+fn kpke_keygen(d: &[u8; 32], ek_out: &mut [u8; EK_LEN], dk_pke_out: &mut [u8; 1152]) {
+    let mut g_in = [0u8; 33];
+    let mut i: usize = 0;
+    'copy_d: while i < 32 {
+        g_in[i] = d[i];
+        i += 1;
+    }
+    g_in[32] = K as u8;
+    let g_out = sha3_512(&g_in);
+
+    let mut rho = [0u8; 32];
+    let mut sigma = [0u8; 32];
+    i = 0;
+    'split_g: while i < 32 {
+        rho[i] = g_out[i];
+        sigma[i] = g_out[32 + i];
+        i += 1;
+    }
+
+    let mut s_hat = [[0u16; 256]; 3];
+    let mut e_hat = [[0u16; 256]; 3];
+    let mut idx: usize = 0;
+    'sample_se: while idx < 3 {
+        let prf_s = prf_eta2(&sigma, idx as u8);
+        s_hat[idx] = sample_poly_cbd2(&prf_s);
+        ntt(&mut s_hat[idx]);
+
+        let prf_e = prf_eta2(&sigma, (idx + 3) as u8);
+        e_hat[idx] = sample_poly_cbd2(&prf_e);
+        ntt(&mut e_hat[idx]);
+        idx += 1;
+    }
+
+    let mut row: usize = 0;
+    'mat_row: while row < 3 {
+        let mut acc = [0u16; 256];
+        let mut col: usize = 0;
+        'mat_col: while col < 3 {
+            let a_ij = sample_ntt(&rho, col as u8, row as u8);
+            let prod = multiply_ntts(&a_ij, &s_hat[col]);
+            poly_add_assign(&mut acc, &prod);
+            col += 1;
+        }
+        let t_i = poly_add(&acc, &e_hat[row]);
+        byte_encode_12(&t_i, ek_out.as_mut_slice(), row * 384);
+        byte_encode_12(&s_hat[row], dk_pke_out.as_mut_slice(), row * 384);
+        row += 1;
+    }
+
+    i = 0;
+    'copy_rho: while i < 32 {
+        ek_out[1152 + i] = rho[i];
+        i += 1;
+    }
+}
+
+fn kpke_encrypt(ek: &[u8; EK_LEN], m: &[u8; 32], r: &[u8; 32], ct_out: &mut [u8; CT_LEN]) {
+    let mut t_hat = [[0u16; 256]; 3];
+    let _ = byte_decode_12_checked(ek, 0, &mut t_hat[0]);
+    let _ = byte_decode_12_checked(ek, 384, &mut t_hat[1]);
+    let _ = byte_decode_12_checked(ek, 768, &mut t_hat[2]);
+
+    let mut rho = [0u8; 32];
+    let mut i: usize = 0;
+    'extract_rho: while i < 32 {
+        rho[i] = ek[1152 + i];
+        i += 1;
+    }
+
+    let mut y_hat = [[0u16; 256]; 3];
+    let mut e1 = [[0u16; 256]; 3];
+    let mut idx: usize = 0;
+    'sample_ye: while idx < 3 {
+        let prf_y = prf_eta2(r, idx as u8);
+        y_hat[idx] = sample_poly_cbd2(&prf_y);
+        ntt(&mut y_hat[idx]);
+
+        let prf_e1 = prf_eta2(r, (idx + 3) as u8);
+        e1[idx] = sample_poly_cbd2(&prf_e1);
+        idx += 1;
+    }
+    let prf_e2 = prf_eta2(r, 6);
+    let e2 = sample_poly_cbd2(&prf_e2);
+
+    // u = INTT(A^T * y_hat) + e1
+    let mut row: usize = 0;
+    'enc_u: while row < 3 {
+        let mut acc = [0u16; 256];
+        let mut col: usize = 0;
+        'enc_u_col: while col < 3 {
+            let a_t_ij = sample_ntt(&rho, row as u8, col as u8);
+            let prod = multiply_ntts(&a_t_ij, &y_hat[col]);
+            poly_add_assign(&mut acc, &prod);
+            col += 1;
+        }
+        inv_ntt(&mut acc);
+        let u_i = poly_add(&acc, &e1[row]);
+        byte_encode_10_compressed(&u_i, ct_out.as_mut_slice(), row * 320);
+        row += 1;
+    }
+
+    // v = INTT(t_hat^T * y_hat) + e2 + mu
+    let mut v_acc = [0u16; 256];
+    idx = 0;
+    'enc_v_dot: while idx < 3 {
+        let prod = multiply_ntts(&t_hat[idx], &y_hat[idx]);
+        poly_add_assign(&mut v_acc, &prod);
+        idx += 1;
+    }
+    inv_ntt(&mut v_acc);
+    let mu = msg_to_poly(m);
+    let v = poly_add(&poly_add(&v_acc, &e2), &mu);
+    byte_encode_4_compressed(&v, ct_out.as_mut_slice(), 960);
+}
+
+fn kpke_decrypt(dk_pke: &[u8], ct: &[u8; CT_LEN]) -> [u8; 32]
+    requires { 1152 ≤ length dk_pke.now }
+{
+    let mut s_hat = [[0u16; 256]; 3];
+    let _ = byte_decode_12_checked(dk_pke, 0, &mut s_hat[0]);
+    let _ = byte_decode_12_checked(dk_pke, 384, &mut s_hat[1]);
+    let _ = byte_decode_12_checked(dk_pke, 768, &mut s_hat[2]);
+
+    let mut dot = [0u16; 256];
+    let mut idx: usize = 0;
+    'dec_u: while idx < 3 {
+        let mut u_i = byte_decode_10_decompressed(ct, idx * 320);
+        ntt(&mut u_i);
+        let prod = multiply_ntts(&s_hat[idx], &u_i);
+        poly_add_assign(&mut dot, &prod);
+        idx += 1;
+    }
+    inv_ntt(&mut dot);
+
+    let v = byte_decode_4_decompressed(ct, 960);
+    let w = poly_sub(&v, &dot);
+    poly_to_msg(&w)
+}
+
+/// Deterministic FIPS 203 `ML-KEM.KeyGen_internal(d, z)` for ML-KEM-768.
+pub fn keygen_internal(
+    d: &[u8; 32],
+    z: &[u8; 32],
+    ek_out: &mut [u8; EK_LEN],
+    dk_out: &mut [u8; DK_LEN],
+) {
+    let mut dk_pke = [0u8; 1152];
+    kpke_keygen(d, ek_out, &mut dk_pke);
+    let h_ek = sha3_256(ek_out);
+
+    let mut i: usize = 0;
+    'pack_dk_pke: while i < 1152 {
+        dk_out[i] = dk_pke[i];
+        i += 1;
+    }
+    i = 0;
+    'pack_ek: while i < EK_LEN {
+        dk_out[1152 + i] = ek_out[i];
+        i += 1;
+    }
+    i = 0;
+    'pack_h: while i < 32 {
+        dk_out[2336 + i] = h_ek[i];
+        i += 1;
+    }
+    i = 0;
+    'pack_z: while i < 32 {
+        dk_out[2368 + i] = z[i];
+        i += 1;
+    }
+}
+
+/// Deterministic FIPS 203 `ML-KEM.Encaps_internal(ek, m)` with encapsulation-key modulus check.
+/// Returns `false` and zeros `ct_out` and `ss_out` if `ek` fails FIPS 203 Section 7.2 validation.
+pub fn encaps_internal(
+    ek: &[u8; EK_LEN],
+    m: &[u8; 32],
+    ct_out: &mut [u8; CT_LEN],
+    ss_out: &mut [u8; SS_LEN],
+) -> bool {
+    if !validate_ek(ek) {
+        let mut i: usize = 0;
+        'zero_ct: while i < CT_LEN {
+            ct_out[i] = 0;
+            i += 1;
+        }
+        i = 0;
+        'zero_ss: while i < SS_LEN {
+            ss_out[i] = 0;
+            i += 1;
+        }
+        return false;
+    }
+
+    let h_ek = sha3_256(ek);
+    let mut g_in = [0u8; 64];
+    let mut i: usize = 0;
+    'pack_m_h: while i < 32 {
+        g_in[i] = m[i];
+        g_in[32 + i] = h_ek[i];
+        i += 1;
+    }
+    let kr = sha3_512(&g_in);
+
+    let mut r = [0u8; 32];
+    i = 0;
+    'split_kr: while i < 32 {
+        ss_out[i] = kr[i];
+        r[i] = kr[32 + i];
+        i += 1;
+    }
+
+    kpke_encrypt(ek, m, &r, ct_out);
+    true
+}
+
+/// Deterministic FIPS 203 `ML-KEM.Decaps_internal(dk, ct)` with constant-time implicit rejection.
+pub fn decaps_internal(dk: &[u8; DK_LEN], ct: &[u8; CT_LEN]) -> [u8; SS_LEN] {
+    let mut ek = [0u8; EK_LEN];
+    let mut i: usize = 0;
+    'unpack_ek: while i < EK_LEN {
+        ek[i] = dk[1152 + i];
+        i += 1;
+    }
+
+    let m_prime = kpke_decrypt(dk, ct);
+
+    let mut g_in = [0u8; 64];
+    i = 0;
+    'pack_mp_h: while i < 32 {
+        g_in[i] = m_prime[i];
+        g_in[32 + i] = dk[2336 + i];
+        i += 1;
+    }
+    let kr_prime = sha3_512(&g_in);
+
+    let mut k_prime = [0u8; 32];
+    let mut r_prime = [0u8; 32];
+    i = 0;
+    'split_krp: while i < 32 {
+        k_prime[i] = kr_prime[i];
+        r_prime[i] = kr_prime[32 + i];
+        i += 1;
+    }
+
+    let mut j_hasher = Shake256::new();
+    j_hasher.update(&dk[2368..2400]);
+    j_hasher.update(ct);
+    let mut j_reader = j_hasher.finalize_xof();
+    let mut k_bar = [0u8; 32];
+    j_reader.read(k_bar.as_mut_slice());
+
+    let mut ct_prime = [0u8; CT_LEN];
+    kpke_encrypt(&ek, &m_prime, &r_prime, &mut ct_prime);
+
+    let eq = ct_eq(ct, &ct_prime);
+    ct_select_32(eq, &k_prime, &k_bar)
+}
+
+#[test]
+#[partial]
+fn test_mlkem768_fips203_accumulated_100() {
+    // Official FIPS 203 ML-KEM-768 100-iteration accumulated vector from Go FIPS 140-3 stdlib.
+    let s_h = Shake128::new();
+    let mut s = s_h.finalize_xof();
+    let mut o = Shake128::new();
+
+    let mut d = [0u8; 32];
+    let mut z = [0u8; 32];
+    let mut m = [0u8; 32];
+    let mut ek = [0u8; EK_LEN];
+    let mut dk = [0u8; DK_LEN];
+    let mut ct = [0u8; CT_LEN];
+    let mut ss = [0u8; SS_LEN];
+    let mut ct_bad = [0u8; CT_LEN];
+
+    let mut iter: usize = 0;
+    while iter < 100 {
+        s.read(d.as_mut_slice());
+        s.read(z.as_mut_slice());
+        keygen_internal(&d, &z, &mut ek, &mut dk);
+        o.update(&ek);
+
+        s.read(m.as_mut_slice());
+        assert!(encaps_internal(&ek, &m, &mut ct, &mut ss));
+        o.update(&ct);
+        o.update(&ss);
+
+        let ss_dec = decaps_internal(&dk, &ct);
+        assert!(ss_dec == ss);
+
+        s.read(ct_bad.as_mut_slice());
+        let ss_rej = decaps_internal(&dk, &ct_bad);
+        o.update(&ss_rej);
+
+        iter += 1;
+    }
+
+    let mut out = [0u8; 32];
+    let mut r = o.finalize_xof();
+    r.read(out.as_mut_slice());
+    assert!(out == [
+        0x11, 0x14, 0xb1, 0xb6, 0x69, 0x9e, 0xd1, 0x91,
+        0x73, 0x4f, 0xa3, 0x39, 0x37, 0x6a, 0xfa, 0x7e,
+        0x28, 0x5c, 0x9e, 0x6a, 0xcf, 0x6f, 0xf0, 0x17,
+        0x7d, 0x34, 0x66, 0x96, 0xce, 0x56, 0x44, 0x15,
+    ]);
+
+    // Invalid encapsulation key (coefficient >= 3329) must be rejected
+    let mut bad_ek = ek;
+    bad_ek[0] = 0xff;
+    bad_ek[1] = 0xff;
+    assert!(!validate_ek(&bad_ek));
+    assert!(!encaps_internal(&bad_ek, &m, &mut ct, &mut ss));
+    assert!(ss == [0u8; 32]);
+}

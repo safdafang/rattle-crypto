@@ -1,0 +1,23 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "crypto_mlkem",
+    proofs = [
+        "proofs/Invariants.antt",
+        "proofs/Lib.antt",
+    ],
+    specs = ["specs/Lib.antt"],
+    deps = [
+        "@rattle//library/std",
+        "//ct:crypto_ct",
+        "//sha3:crypto_sha3",
+    ],
+)
+
+rattle_test(
+    name = "crypto_mlkem_test",
+    size = "small",
+    crate = ":crypto_mlkem",
+)

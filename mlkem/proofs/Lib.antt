@@ -1,0 +1,25 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.crypto_mlkem.crate.needs use
+    field-compress_1-returns-goal, field-compress_10-returns-goal, field-compress_4-returns-goal
+from native.Bits use bit_and-two-pow-sub-one
+
+pub ruleset default_tactic = (auto)
+
+pub field-compress_1-returns {𝓁} : field-compress_1-returns-goal {𝓁}
+field-compress_1-returns known =
+    let m = bit_and-two-pow-sub-one 1 ((known.n.result * 10321340) / 2 ^ 36) in
+    (omega only (known.requires, known.n.is, m), omega only (known.requires, known.n.is, m))
+
+pub field-compress_4-returns {𝓁} : field-compress_4-returns-goal {𝓁}
+field-compress_4-returns known =
+    let m = bit_and-two-pow-sub-one 4 ((known.n.result * 10321340) / 2 ^ 36) in
+    (omega only (known.requires, known.n.is, m), omega only (known.requires, known.n.is, m))
+
+pub field-compress_10-returns {𝓁} : field-compress_10-returns-goal {𝓁}
+field-compress_10-returns known =
+    let m = bit_and-two-pow-sub-one 10 ((known.n.result * 10321340) / 2 ^ 36) in
+    (omega only (known.requires, known.n.is, m), omega only (known.requires, known.n.is, m))

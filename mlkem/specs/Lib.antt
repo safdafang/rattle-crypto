@@ -1,0 +1,6 @@
+mod specs where
+
+from Prim.Native.Nat use ℕ
+
+pub Q : ℕ
+Q = 3329
