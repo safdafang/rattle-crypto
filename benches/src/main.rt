@@ -1,0 +1,270 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Reproducible O3 throughput and latency benchmarks for all rattle-crypto primitives.
+
+use std::time::Instant;
+use rattle_crypto::{
+    aead, blake3, chacha20, ed25519, mlkem, poly1305, sha256, sha3, sha512, x25519,
+};
+
+#[partial]
+#[unconfined]
+fn report_throughput(name: &str, bytes_total: u64, nanos: u128, sink: u8) {
+    let mib_x10 = if nanos > 0 && nanos < 1_000_000_000_000_000 && bytes_total < 1_000_000_000_000 {
+        ((bytes_total as u128) * 10_000_000_000) / (nanos * 1_048_576)
+    } else {
+        0
+    };
+    println!(
+        "{:<28} {:>7}.{} MiB/s   (sink={})",
+        name,
+        mib_x10 / 10,
+        mib_x10 % 10,
+        sink
+    );
+}
+
+#[partial]
+#[unconfined]
+fn report_ops(name: &str, ops: u64, nanos: u128, sink: u8) {
+    let us_x10 = if ops > 0 && ops < 1_000_000_000 {
+        nanos / ((ops as u128) * 100)
+    } else {
+        0
+    };
+    let ops_sec = if nanos > 0 && ops < 1_000_000_000 {
+        ((ops as u128) * 1_000_000_000) / nanos
+    } else {
+        0
+    };
+    println!(
+        "{:<28} {:>7}.{} us/op  ({:>8} ops/s, sink={})",
+        name,
+        us_x10 / 10,
+        us_x10 % 10,
+        ops_sec,
+        sink
+    );
+}
+
+#[partial]
+#[unconfined]
+fn main() {
+    let mut buf = [0u8; 65536];
+    let mut i: usize = 0;
+    while i < 65536 {
+        buf[i] = ((i * 31 + 7) & 0xff) as u8;
+        i += 1;
+    }
+    let key = [0x42u8; 32];
+    let nonce = [0x24u8; 12];
+    let aad = [0x11u8; 32];
+
+    println!("=== rattle-crypto O3 benchmarks (64 KiB buffer for symmetric) ===");
+
+    // SHA-256
+    {
+        let iters: u64 = 1000;
+        let mut sink: u8 = 0;
+        let t0 = Instant::now();
+        let mut n: u64 = 0;
+        while n < iters {
+            let d = sha256::digest(&buf);
+            sink ^= d[0];
+            n += 1;
+        }
+        report_throughput("sha256", iters * 65536, t0.elapsed().as_nanos(), sink);
+    }
+
+    // SHA-512
+    {
+        let iters: u64 = 1000;
+        let mut sink: u8 = 0;
+        let t0 = Instant::now();
+        let mut n: u64 = 0;
+        while n < iters {
+            let d = sha512::digest(&buf);
+            sink ^= d[0];
+            n += 1;
+        }
+        report_throughput("sha512", iters * 65536, t0.elapsed().as_nanos(), sink);
+    }
+
+    // SHA3-256
+    {
+        let iters: u64 = 1000;
+        let mut sink: u8 = 0;
+        let t0 = Instant::now();
+        let mut n: u64 = 0;
+        while n < iters {
+            let d = sha3::sha3_256(&buf);
+            sink ^= d[0];
+            n += 1;
+        }
+        report_throughput("sha3-256", iters * 65536, t0.elapsed().as_nanos(), sink);
+    }
+
+    // BLAKE3 scalar vs 8-way u32x8 SIMD
+    {
+        let iters: u64 = 1000;
+        let mut sink: u8 = 0;
+        let t0 = Instant::now();
+        let mut n: u64 = 0;
+        while n < iters {
+            let d = blake3::hash_scalar(&buf);
+            sink ^= d[0];
+            n += 1;
+        }
+        report_throughput("blake3 (scalar)", iters * 65536, t0.elapsed().as_nanos(), sink);
+    }
+    {
+        let iters: u64 = 2000;
+        let mut sink: u8 = 0;
+        let t0 = Instant::now();
+        let mut n: u64 = 0;
+        while n < iters {
+            let d = blake3::hash(&buf);
+            sink ^= d[0];
+            n += 1;
+        }
+        report_throughput("blake3 (8-way u32x8 SIMD)", iters * 65536, t0.elapsed().as_nanos(), sink);
+    }
+
+    // ChaCha20 scalar vs 8-block u32x8 SIMD
+    {
+        let iters: u64 = 1000;
+        let mut work = buf;
+        let t0 = Instant::now();
+        let mut n: u64 = 0;
+        while n < iters {
+            chacha20::apply_keystream(&key, n as u32, &nonce, &mut work);
+            n += 1;
+        }
+        report_throughput("chacha20 (scalar)", iters * 65536, t0.elapsed().as_nanos(), work[0]);
+    }
+    {
+        let iters: u64 = 2000;
+        let mut work = buf;
+        let t0 = Instant::now();
+        let mut n: u64 = 0;
+        while n < iters {
+            chacha20::apply_keystream_simd(&key, n as u32, &nonce, &mut work);
+            n += 1;
+        }
+        report_throughput("chacha20 (8-blk u32x8 SIMD)", iters * 65536, t0.elapsed().as_nanos(), work[0]);
+    }
+
+    // Poly1305
+    {
+        let iters: u64 = 2000;
+        let mut sink: u8 = 0;
+        let t0 = Instant::now();
+        let mut n: u64 = 0;
+        while n < iters {
+            let tag = poly1305::mac(&key, &buf);
+            sink ^= tag[0];
+            n += 1;
+        }
+        report_throughput("poly1305", iters * 65536, t0.elapsed().as_nanos(), sink);
+    }
+
+    // ChaCha20-Poly1305 AEAD seal
+    {
+        let iters: u64 = 1000;
+        let mut work = buf;
+        let mut sink: u8 = 0;
+        let t0 = Instant::now();
+        let mut n: u64 = 0;
+        while n < iters {
+            let tag = aead::seal_in_place(&key, &nonce, &aad, &mut work);
+            sink ^= tag[0];
+            n += 1;
+        }
+        report_throughput("chacha20-poly1305 seal", iters * 65536, t0.elapsed().as_nanos(), sink);
+    }
+
+    // X25519
+    {
+        let sk = [0x77u8; 32];
+        let pk = x25519::public_key(&[0x55u8; 32]);
+        let ops: u64 = 1000;
+        let mut sink: u8 = 0;
+        let t0 = Instant::now();
+        let mut n: u64 = 0;
+        while n < ops {
+            let (_, ss) = x25519::diffie_hellman(&sk, &pk);
+            sink ^= ss[0];
+            n += 1;
+        }
+        report_ops("x25519 diffie_hellman", ops, t0.elapsed().as_nanos(), sink);
+    }
+
+    // Ed25519 sign + verify_strict
+    {
+        let seed = [0x33u8; 32];
+        let pk = ed25519::public_key(&seed);
+        let msg = b"rattle-crypto benchmark message payload";
+        let sig = ed25519::sign(&seed, msg);
+
+        let ops: u64 = 500;
+        let mut sink: u8 = 0;
+        let t0 = Instant::now();
+        let mut n: u64 = 0;
+        while n < ops {
+            let s = ed25519::sign(&seed, msg);
+            sink ^= s[0];
+            n += 1;
+        }
+        report_ops("ed25519 sign", ops, t0.elapsed().as_nanos(), sink);
+
+        let t1 = Instant::now();
+        n = 0;
+        while n < ops {
+            let ok = ed25519::verify_strict(&pk, msg, &sig);
+            sink ^= ok as u8;
+            n += 1;
+        }
+        report_ops("ed25519 verify_strict", ops, t1.elapsed().as_nanos(), sink);
+    }
+
+    // ML-KEM-768 keygen, encaps, decaps
+    {
+        let d = [0x12u8; 32];
+        let z = [0x34u8; 32];
+        let m = [0x56u8; 32];
+        let mut ek = [0u8; mlkem::EK_LEN];
+        let mut dk = [0u8; mlkem::DK_LEN];
+        let mut ct = [0u8; mlkem::CT_LEN];
+        let mut ss = [0u8; mlkem::SS_LEN];
+
+        let ops: u64 = 500;
+        let mut sink: u8 = 0;
+        let t0 = Instant::now();
+        let mut n: u64 = 0;
+        while n < ops {
+            mlkem::keygen_internal(&d, &z, &mut ek, &mut dk);
+            sink ^= ek[0];
+            n += 1;
+        }
+        report_ops("ml-kem-768 keygen", ops, t0.elapsed().as_nanos(), sink);
+
+        let t1 = Instant::now();
+        n = 0;
+        while n < ops {
+            let ok = mlkem::encaps_internal(&ek, &m, &mut ct, &mut ss);
+            sink ^= ss[0] ^ (ok as u8);
+            n += 1;
+        }
+        report_ops("ml-kem-768 encaps", ops, t1.elapsed().as_nanos(), sink);
+
+        let t2 = Instant::now();
+        n = 0;
+        while n < ops {
+            let ss2 = mlkem::decaps_internal(&dk, &ct);
+            sink ^= ss2[0];
+            n += 1;
+        }
+        report_ops("ml-kem-768 decaps", ops, t2.elapsed().as_nanos(), sink);
+    }
+}
