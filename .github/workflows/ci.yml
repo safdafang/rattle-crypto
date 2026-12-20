@@ -41,3 +41,9 @@ jobs:
 
       - name: Build, prove, and test all crates
         run: bazel test //...
+
+      - name: Run OpenSSL 3 differential tests and 10k FIPS 203 ML-KEM-768 vector
+        run: |
+          bazel build //tools/diff_oracle:diff_oracle //benches:crypto_bench
+          BIN="$(bazel info bazel-bin)/tools/diff_oracle/diff_oracle"
+          python3 tools/diff_test.py --binary "$BIN" --cases 500 --mlkem-iters 10000
